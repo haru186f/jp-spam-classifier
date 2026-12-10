@@ -1,0 +1,57 @@
+# ===== データ（個人のメールを含むので絶対にコミットしない） =====
+# 収集したメール・前処理後のデータ・グレースケール画像はすべて data/ に置く
+# ※画像や8bit配列もひらがなの文章に戻せるので、メール本文と同じ扱い
+/data/
+
+# メールの生ファイル
+*.eml
+*.msg
+*.mbox
+
+# 前処理後の配列・データベース
+*.npy
+*.npz
+*.parquet
+*.db
+*.sqlite
+*.sqlite3
+
+# データ受け渡し用の圧縮ファイル
+*.zip
+*.7z
+*.tar.gz
+
+# ===== 認証情報（IMAPのアドレス・パスワードなどは .env に書く） =====
+.env
+.env.*
+!.env.example
+credentials.json
+token.json
+
+# ===== 学習済みモデル・学習ログ =====
+*.h5
+*.keras
+*.pt
+*.pth
+*.ckpt
+*.pkl
+*.joblib
+logs/
+runs/
+*.log
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# ===== Jupyter =====
+.ipynb_checkpoints/
+
+# ===== OS・エディタ =====
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
