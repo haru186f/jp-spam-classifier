@@ -67,7 +67,7 @@ PROVIDERS = {
 DB_PATH = Path(os.getenv("DB_PATH", BASE_DIR / "db" / "mails.db"))
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 # DBが無い（テーブルが無い）ときは、このファイルから作る
-SCHEMA_PATH = BASE_DIR / "schema.sql"
+SCHEMA_PATH = BASE_DIR / "db" / "schema.sql"
 
 # ---- GiNZA（分類で使う） ----
 GINZA_MODEL = "ja_ginza_electra"
