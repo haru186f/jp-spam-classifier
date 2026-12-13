@@ -18,6 +18,7 @@
 *.db
 *.sqlite
 *.sqlite3
+.sql
 
 # データ受け渡し用の圧縮ファイル
 *.zip
