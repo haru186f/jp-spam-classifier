@@ -8,7 +8,9 @@ import re
 import sqlite3
 import ssl
 import sys
-from datetime import date, datetime, timedelta
+import unicodedata
+from datetime import date, datetime, time, timedelta
+from email import message_from_bytes
 from getpass import getpass
 
 import config
@@ -16,7 +18,7 @@ import db_saver
 import ginza_nlp
 import requirement_classifier
 import sender_classifier
-from mail_parser import parse_mail
+from mail_parser import get_received_at, parse_mail
 
 # 1年分のSEARCH結果は1行が長くなるので、imaplibの上限を広げる
 imaplib._MAXLINE = 10_000_000
@@ -25,8 +27,60 @@ imaplib._MAXLINE = 10_000_000
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
+# 開始日時の入力形式
+DATE_FORMATS = ["%Y-%m-%d", "%Y/%m/%d"]
+DATETIME_FORMATS = [f"{d} {t}" for d in DATE_FORMATS for t in ("%H:%M", "%H:%M:%S")]
+
+# 受信日時の一覧を取るときに、1回のFETCHでまとめる件数
+HEADER_BATCH = 500
+
 
 # ---------------------------------------------------------------- 1. ユーザーの入力
+def input_limit() -> int:
+    """今回新しく保存する件数。空欄なら DEFAULT_LIMIT。"""
+    while True:
+        value = input(f"取得件数（空欄なら {config.DEFAULT_LIMIT} 件）: ").strip()
+        if not value:
+            return config.DEFAULT_LIMIT
+        if value.isdecimal() and int(value) > 0:
+            return int(value)
+        print("エラー: 1以上の整数で入力してください。")
+
+
+def parse_start_at(value: str) -> datetime | None:
+    """入力文字列を日時にする。日付だけならその日の 23:59:59。読めなければ None。"""
+    value = " ".join(unicodedata.normalize("NFKC", value).split())   # 全角入力も受け付ける
+    for fmt in DATETIME_FORMATS:
+        try:
+            return datetime.strptime(value, fmt)
+        except ValueError:
+            pass
+    for fmt in DATE_FORMATS:
+        try:
+            return datetime.combine(datetime.strptime(value, fmt).date(), time(23, 59, 59))
+        except ValueError:
+            pass
+    return None
+
+
+def input_start_at() -> datetime:
+    """取得を開始する受信日時（日本時間）。ここから古い方へさかのぼる。"""
+    latest = datetime.combine(config.MAX_START_DATE, time(23, 59, 59))
+    print("指定した受信日時から、古い方へさかのぼって取得します。")
+    print("  入力例: 2026-10-01 または 2026-10-01 18:30")
+    while True:
+        value = input(f"開始する受信日時（空欄なら {config.MAX_START_DATE}）: ").strip()
+        if not value:
+            return latest
+        start_at = parse_start_at(value)
+        if start_at is None:
+            print("エラー: 日時の形式が正しくありません。")
+        elif start_at > latest:
+            print(f"エラー: {config.MAX_START_DATE} より後の日時は指定できません。")
+        else:
+            return start_at
+
+
 def input_worker_id(workers: dict[int, str]) -> int:
     print("--- 作業者一覧 ---")
     for worker_id, name in workers.items():
@@ -99,24 +153,61 @@ def connect_imap(address: str, provider: str, password: str) -> imaplib.IMAP4:
     raise last_error
 
 
-# ---------------------------------------------------------------- 3. 期間内のメールを取得
+# ---------------------------------------------------------------- 3. 指定日時以前のメールを新しい順に取得
 def imap_date(day: date) -> str:
     return f"{day.day:02d}-{MONTHS[day.month - 1]}-{day.year}"
 
 
-def search_uids(imap: imaplib.IMAP4) -> list[bytes]:
+def search_uids(imap: imaplib.IMAP4, start_at: datetime) -> list[bytes]:
     """
-    期間内の候補をサーバ側で絞り込む。
+    開始日時より前の候補をサーバ側で絞り込む。
 
-    SEARCHはサーバの受信日（日付のみ）で判定するので前後に余裕を持たせ、
+    SEARCHはサーバの受信日（日付のみ）で判定するので余裕を持たせ、
     正確な判定は後でReceivedの日時を使って行う。
     """
-    since = imap_date(config.START_DATE - timedelta(days=2))
-    before = imap_date(config.END_DATE + timedelta(days=3))
-    status, data = imap.uid("SEARCH", None, "SINCE", since, "BEFORE", before)
+    before = imap_date(start_at.date() + timedelta(days=3))
+    status, data = imap.uid("SEARCH", None, "BEFORE", before)
     if status != "OK":
         raise imaplib.IMAP4.error(f"検索に失敗しました: {data}")
     return data[0].split() if data and data[0] else []
+
+
+def parse_internal_date(meta: bytes) -> datetime | None:
+    found = re.search(rb'INTERNALDATE "([^"]+)"', meta)
+    if not found:
+        return None
+    try:
+        return datetime.strptime(found.group(1).decode().strip(), "%d-%b-%Y %H:%M:%S %z")
+    except ValueError:
+        return None
+
+
+def fetch_received_dates(imap: imaplib.IMAP4, uids: list[bytes]) -> dict[bytes, datetime | None]:
+    """
+    {UID: 受信日時} を返す。本文は取らず、Receivedヘッダだけをまとめて取得する。
+
+    UIDの順番は受信日時の順とは限らないので、先に日時を調べて並べ替える。
+    """
+    dates = {}
+    for start in range(0, len(uids), HEADER_BATCH):
+        status, data = imap.uid(
+            "FETCH", b",".join(uids[start:start + HEADER_BATCH]),
+            "(INTERNALDATE BODY.PEEK[HEADER.FIELDS (RECEIVED)])")
+        if status != "OK":
+            raise imaplib.IMAP4.error(f"受信日時を取得できません: {data}")
+
+        records = []                              # 1通ごとの [付加情報, ヘッダ]
+        for item in data:
+            if isinstance(item, tuple):
+                records.append([item[0], item[1]])
+            elif isinstance(item, bytes) and records:
+                records[-1][0] += b" " + item     # UIDがヘッダの後ろに来る場合
+        for meta, header in records:
+            found = re.search(rb"\bUID (\d+)", meta)
+            if found:
+                dates[found.group(1)] = get_received_at(
+                    message_from_bytes(header), parse_internal_date(meta))
+    return dates
 
 
 def fetch_raw(imap: imaplib.IMAP4, uid: bytes) -> tuple[bytes | None, datetime | None]:
@@ -133,20 +224,7 @@ def fetch_raw(imap: imaplib.IMAP4, uid: bytes) -> tuple[bytes | None, datetime |
             raw = item[1]
         elif isinstance(item, bytes):
             meta += b" " + item                   # INTERNALDATEが本文の後ろに来る場合
-
-    internal_date = None
-    found = re.search(rb'INTERNALDATE "([^"]+)"', meta)
-    if found:
-        try:
-            internal_date = datetime.strptime(
-                found.group(1).decode().strip(), "%d-%b-%Y %H:%M:%S %z")
-        except ValueError:
-            pass
-    return raw, internal_date
-
-
-def in_period(received_at: datetime | None) -> bool:
-    return received_at is not None and config.START_DATE <= received_at.date() <= config.END_DATE
+    return raw, parse_internal_date(meta)
 
 
 def process_mail(imap, conn, uid: bytes, worker_id: int, mail_source_id: int,
@@ -159,8 +237,6 @@ def process_mail(imap, conn, uid: bytes, worker_id: int, mail_source_id: int,
     # 4. HTMLかどうかの分岐とタグ除去は parse_mail の中で行う
     mail = parse_mail(raw, internal_date)
 
-    if not in_period(mail["received_at"]):
-        return "期間外"
     if (mail["from_address"] or "").lower() in blacklist:
         return "ブラックリスト"
 
@@ -180,32 +256,71 @@ def process_mail(imap, conn, uid: bytes, worker_id: int, mail_source_id: int,
     return "保存"
 
 
-def collect(imap, conn, worker_id: int, mail_source_id: int,
-            blacklist: set[str]) -> dict[str, int]:
-    count = {"保存": 0, "登録済み": 0, "ブラックリスト": 0, "期間外": 0, "失敗": 0}
+def select_mailbox(imap, mailbox: str) -> bool:
+    status, data = imap.select(f'"{mailbox}"', readonly=True)
+    if status != "OK":
+        print(f"フォルダを開けません: {mailbox} {data}")
+    return status == "OK"
 
+
+def list_candidates(imap, start_at: datetime) -> list[tuple[datetime, str, bytes]]:
+    """開始日時以前のメールを (受信日時, フォルダ, UID) の新しい順で返す。"""
+    candidates = []
     for mailbox in config.MAILBOXES:
-        status, data = imap.select(f'"{mailbox}"', readonly=True)
-        if status != "OK":
-            print(f"フォルダを開けません: {mailbox} {data}")
+        if not select_mailbox(imap, mailbox):
             continue
-        uids = search_uids(imap)
-        print(f"{mailbox}: 候補 {len(uids)} 件")
+        uids = search_uids(imap, start_at)
+        print(f"{mailbox}: 受信日時を確認しています（{len(uids)} 件）...")
+        for uid, received_at in fetch_received_dates(imap, uids).items():
+            if received_at is not None and received_at <= start_at:
+                candidates.append((received_at, mailbox, uid))
+    candidates.sort(key=lambda c: (c[0], int(c[2])), reverse=True)
+    return candidates
 
-        for number, uid in enumerate(uids, start=1):
-            try:
-                count[process_mail(imap, conn, uid, worker_id, mail_source_id, blacklist)] += 1
-            except (imaplib.IMAP4.abort, OSError):
-                # 通信が切れた場合は続けられないので中断する
-                print(f"\n通信が切れました（{number}件目）。もう一度実行すると続きが保存されます。")
-                return count
-            except Exception as error:            # 1通の不具合で全体を止めない
-                count["失敗"] += 1
-                print(f"\n  UID {uid.decode()} を処理できません: {type(error).__name__}: {error}")
 
-            if number % 20 == 0 or number == len(uids):
-                print(f"\r  {number}/{len(uids)} 件処理", end="", flush=True)
-        print()
+def collect(imap, conn, worker_id: int, mail_source_id: int, blacklist: set[str],
+            start_at: datetime, limit: int) -> dict[str, int]:
+    """
+    新しく limit 件保存するまで、新しい順に処理する。
+
+    登録済み・ブラックリストのメールは件数に数えないので、
+    同じ条件で再実行すると、続きの（より古い）メールが追加される。
+    """
+    count = {"保存": 0, "登録済み": 0, "ブラックリスト": 0, "失敗": 0}
+    candidates = list_candidates(imap, start_at)
+    selected = None
+    oldest = None                                 # 今回保存した中で一番古い受信日時
+
+    for number, (received_at, mailbox, uid) in enumerate(candidates, start=1):
+        try:
+            if mailbox != selected:
+                if not select_mailbox(imap, mailbox):
+                    continue
+                selected = mailbox
+            result = process_mail(imap, conn, uid, worker_id, mail_source_id, blacklist)
+            count[result] += 1
+            if result == "保存":
+                oldest = received_at
+        except (imaplib.IMAP4.abort, OSError):
+            # 通信が切れた場合は続けられないので中断する
+            print(f"\n通信が切れました。残り {limit - count['保存']} 件は、"
+                  "件数を指定してもう一度実行してください。")
+            break
+        except Exception as error:                # 1通の不具合で全体を止めない
+            count["失敗"] += 1
+            print(f"\n  UID {uid.decode()} を処理できません: {type(error).__name__}: {error}")
+
+        done = count["保存"] >= limit
+        if done or number % 20 == 0 or number == len(candidates):
+            print(f"\r  保存 {count['保存']}/{limit} 件（確認 {number} 通）", end="", flush=True)
+        if done:
+            break
+    else:
+        if count["保存"] < limit:
+            print(f"\n指定した日時以前のメールをすべて確認しました（新規は {count['保存']} 件）。")
+    print()
+    if oldest:
+        print(f"今回保存した中で一番古い受信日時: {oldest}")
     return count
 
 
@@ -229,6 +344,8 @@ def main() -> None:
             sys.exit(str(error))
         sender_classifier.setup(db_saver.load_companies(conn), db_saver.load_ginza_labels(conn))
 
+        limit = input_limit()
+        start_at = input_start_at()
         worker_id = input_worker_id(workers)
         address, provider, password = input_account()
         blacklist = input_blacklist()
@@ -246,8 +363,11 @@ def main() -> None:
         mail_source_id = db_saver.get_or_create_mail_source(
             conn, worker_id, workers[worker_id], address, config.PROVIDERS[provider]["label"])
 
-        print(f"取得期間: {config.START_DATE} 〜 {config.END_DATE}")
-        count = collect(imap, conn, worker_id, mail_source_id, blacklist)
+        print(f"取得条件: {start_at} 以前を新しい順に {limit} 件")
+        try:
+            count = collect(imap, conn, worker_id, mail_source_id, blacklist, start_at, limit)
+        except (imaplib.IMAP4.error, OSError) as error:
+            sys.exit(f"メールの一覧を取得できません: {error}")
         print("結果: " + " / ".join(f"{key} {value}件" for key, value in count.items()))
     finally:
         if imap is not None:

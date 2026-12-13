@@ -5,9 +5,12 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent
 
-# ---- 取得期間（両端の日を含む。日本時間） ----
-END_DATE = date(2026, 12, 11)
-START_DATE = date(2025, 12, 11)
+# ---- 取得条件（日本時間） ----
+# 開始する受信日時に指定できる最後の日（この日より後はエラー）。
+# 開始日時の入力が空欄のときは、この日の 23:59:59 から取得する。
+MAX_START_DATE = date(2026, 12, 11)
+# 件数の入力が空欄のときの取得件数
+DEFAULT_LIMIT = 250
 JST = timezone(timedelta(hours=9))
 
 # ---- 取得するフォルダ ----
