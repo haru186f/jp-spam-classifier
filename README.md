@@ -11,11 +11,11 @@ pip install -r requirements.txt
 GiNZA（`ja_ginza_electra`）はPyTorchを含むため、インストールに時間がかかり、ディスクも数GB使うことがある。
 spaCy/GiNZAが入らないときは、Pythonのバージョンを3.10〜3.12にして試す。
 
-DBは作らなくてよい。`mail_dataset.db` が無ければ、初回の実行時に `schema.sql` から自動で作られる。
-手で作りたい場合は `sqlite3 mail_dataset.db ".read schema.sql"`。
+DBは作らなくてよい。`db/mails.db` が無ければ、初回の実行時に `db` フォルダごと `schema.sql` から自動で作られる。
+手で作りたい場合は、事前に `db` フォルダを作ったうえで `sqlite3 db/mails.db ".read schema.sql"`。
 
-保存先は環境変数 `DB_PATH` で変えられる（指定がなければこのフォルダの `mail_dataset.db`）。
-PowerShellなら `$env:DB_PATH = "D:\data\mail_dataset.db"`。
+保存先は環境変数 `DB_PATH` で変えられる（指定がなければ `db/mails.db`）。
+PowerShellなら `$env:DB_PATH = "D:\data\mails.db"`。
 
 ## メール側の設定
 
