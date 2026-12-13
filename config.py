@@ -1,6 +1,9 @@
 """設定値。環境に合わせて変えるのはこのファイルだけ。"""
 import os
 from datetime import date, timedelta, timezone
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
 
 # ---- 取得期間（両端の日を含む。日本時間） ----
 END_DATE = date(2026, 12, 11)
@@ -27,35 +30,44 @@ PROVIDER_DOMAINS = {
     "yahoo.com": "yahoo_com",
 }
 
+# label は source_mailboxes.mail_provider に保存される
 PROVIDERS = {
     "gmail": {
+        "label": "Gmail",
         "host": "imap.gmail.com",
         "port": 993,
         "hint": "2段階認証を有効にして発行した「アプリパスワード」を入力してください。",
     },
     "icloud": {
+        "label": "iCloud",
         "host": "imap.mail.me.com",
         "port": 993,
         "hint": "Apple Accountで発行した「App用パスワード」を入力してください。",
     },
     "yahoo_jp": {
+        "label": "Yahoo! JAPAN",
         "host": "imap.mail.yahoo.co.jp",
         "port": 993,
         "hint": "Yahoo!メールの設定で公式サービス以外からのIMAPアクセスを許可し、"
                 "Yahoo! JAPAN IDのパスワードを入力してください。",
     },
     "yahoo_com": {
+        "label": "Yahoo",
         "host": "imap.mail.yahoo.com",
         "port": 993,
         "hint": "Yahooで発行した「アプリパスワード」を入力してください。",
     },
 }
 
-# ---- DB接続（環境変数で上書き可能。パスワードは未設定なら実行時に入力） ----
-DB_CONFIG = {
-    "host": os.getenv("DB_HOST", "localhost"),
-    "port": int(os.getenv("DB_PORT", "3306")),
-    "user": os.getenv("DB_USER", "root"),
-    "database": os.getenv("DB_NAME", "mail_dataset"),
-}
-DB_PASSWORD = os.getenv("DB_PASSWORD")
+# ---- DB（SQLite）----
+# 環境変数 DB_PATH で保存先を変えられる。無ければこのフォルダの mail_dataset.db
+DB_PATH = Path(os.getenv("DB_PATH", BASE_DIR / "mail_dataset.db"))
+# DBが無い（テーブルが無い）ときは、このファイルから作る
+SCHEMA_PATH = BASE_DIR / "schema.sql"
+
+# ---- GiNZA（分類で使う） ----
+GINZA_MODEL = "ja_ginza_electra"
+# 解析するのは「件名 + 本文の先頭この文字数」まで。ELECTRAは重いので増やすほど遅くなる
+NLP_MAX_CHARS = 1500
+# CUDA対応のGPUとcupyがあるなら True（無い環境で True にしても CPU で動く）
+NLP_USE_GPU = False

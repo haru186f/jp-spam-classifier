@@ -5,7 +5,7 @@ from datetime import datetime
 from email import message_from_bytes
 from email.header import decode_header
 from email.message import Message
-from email.utils import getaddresses, parsedate_to_datetime
+from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 
 from bs4 import BeautifulSoup, Comment, Declaration, Doctype, NavigableString
 
@@ -118,7 +118,7 @@ def decode_mime_header(value) -> str:
 
 
 def extract_address(value) -> str | None:
-    """From / To ヘッダから先頭のメールアドレスだけを取り出す。"""
+    """From ヘッダから先頭のメールアドレスだけを取り出す。"""
     if value is None:
         return None
     raw = str(value)
@@ -129,6 +129,14 @@ def extract_address(value) -> str | None:
     bracketed = re.findall(r"<([^<>]*@[^<>]*)>", raw)
     found = ADDRESS_RE.search(bracketed[-1] if bracketed else raw)
     return found.group(0)[:320] if found else None
+
+
+def extract_display_name(value) -> str:
+    """Fromヘッダの表示名（"Amazon.co.jp <a@amazon.co.jp>" の Amazon.co.jp）を取り出す。"""
+    if value is None:
+        return ""
+    name, _ = parseaddr(decode_mime_header(value))
+    return name.strip()
 
 
 def get_received_at(msg: Message, internal_date: datetime | None) -> datetime | None:
@@ -236,7 +244,7 @@ def parse_mail(raw: bytes, internal_date: datetime | None = None) -> dict:
     return {
         "subject": decode_mime_header(msg.get("Subject")) or None,
         "body": body,
-        "to_address": extract_address(msg.get("To")),
+        "from_name": extract_display_name(msg.get("From")),
         "from_address": extract_address(msg.get("From")),
         "received_at": get_received_at(msg, internal_date),
         "is_html": is_html,

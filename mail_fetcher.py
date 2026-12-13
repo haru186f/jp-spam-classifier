@@ -5,18 +5,18 @@
 """
 import imaplib
 import re
+import sqlite3
 import ssl
 import sys
 from datetime import date, datetime, timedelta
 from getpass import getpass
 
-import mysql.connector
-
 import config
 import db_saver
+import ginza_nlp
+import requirement_classifier
+import sender_classifier
 from mail_parser import parse_mail
-from requirement_classifier import classify_requirement
-from sender_classifier import classify_sender
 
 # 1年分のSEARCH結果は1行が長くなるので、imaplibの上限を広げる
 imaplib._MAXLINE = 10_000_000
@@ -149,7 +149,39 @@ def in_period(received_at: datetime | None) -> bool:
     return received_at is not None and config.START_DATE <= received_at.date() <= config.END_DATE
 
 
-def collect(imap, conn, worker_id: int, blacklist: set[str]) -> dict[str, int]:
+def process_mail(imap, conn, uid: bytes, worker_id: int, mail_source_id: int,
+                 blacklist: set[str]) -> str:
+    """1通を処理して、結果の種類（collect の count のキー）を返す。"""
+    raw, internal_date = fetch_raw(imap, uid)
+    if raw is None:
+        return "失敗"
+
+    # 4. HTMLかどうかの分岐とタグ除去は parse_mail の中で行う
+    mail = parse_mail(raw, internal_date)
+
+    if not in_period(mail["received_at"]):
+        return "期間外"
+    if (mail["from_address"] or "").lower() in blacklist:
+        return "ブラックリスト"
+
+    mail["mail_source_id"] = mail_source_id
+    # GiNZAの解析は重いので、登録済みのメールは分類より前に弾く
+    if db_saver.mail_exists(conn, mail):
+        return "登録済み"
+
+    mail["malicious_label"] = 0
+    mail["extracted_by"] = worker_id
+    # 5. 送信元ジャンルの分類
+    mail["source_genre_id"] = sender_classifier.classify_sender(mail)
+    # 6. 要件ジャンルの分類
+    mail["requirement_genre_id"] = requirement_classifier.classify_requirement(mail)
+    # 7. DBに保存
+    db_saver.save_mail(conn, mail)
+    return "保存"
+
+
+def collect(imap, conn, worker_id: int, mail_source_id: int,
+            blacklist: set[str]) -> dict[str, int]:
     count = {"保存": 0, "登録済み": 0, "ブラックリスト": 0, "期間外": 0, "失敗": 0}
 
     for mailbox in config.MAILBOXES:
@@ -162,31 +194,7 @@ def collect(imap, conn, worker_id: int, blacklist: set[str]) -> dict[str, int]:
 
         for number, uid in enumerate(uids, start=1):
             try:
-                raw, internal_date = fetch_raw(imap, uid)
-                if raw is None:
-                    count["失敗"] += 1
-                    continue
-
-                # 4. HTMLかどうかの分岐とタグ除去は parse_mail の中で行う
-                mail = parse_mail(raw, internal_date)
-
-                if not in_period(mail["received_at"]):
-                    count["期間外"] += 1
-                    continue
-                if (mail["from_address"] or "").lower() in blacklist:
-                    count["ブラックリスト"] += 1
-                    continue
-
-                mail["malicious_label"] = 0
-                mail["extracted_by"] = worker_id
-                # 5. 送信元ジャンルの分類
-                mail["company_genre_id"] = classify_sender(mail)
-                # 6. 要件ジャンルの分類
-                mail["requirement_genre_id"] = classify_requirement(mail)
-                # 7. DBに保存
-                saved = db_saver.save_mail(conn, mail)
-                count["保存" if saved else "登録済み"] += 1
-
+                count[process_mail(imap, conn, uid, worker_id, mail_source_id, blacklist)] += 1
             except (imaplib.IMAP4.abort, OSError):
                 # 通信が切れた場合は続けられないので中断する
                 print(f"\n通信が切れました（{number}件目）。もう一度実行すると続きが保存されます。")
@@ -204,12 +212,24 @@ def collect(imap, conn, worker_id: int, blacklist: set[str]) -> dict[str, int]:
 def main() -> None:
     try:
         conn = db_saver.connect()
-    except mysql.connector.Error as error:
-        sys.exit(f"DBに接続できません: {error}")
+    except (sqlite3.Error, OSError) as error:     # OSError: schema.sql が読めない場合など
+        sys.exit(f"DBを開けません: {error}")
 
     imap = None
     try:
-        worker_id = input_worker_id(db_saver.get_workers(conn))
+        workers = db_saver.get_workers(conn)
+        if not workers:
+            sys.exit("workers テーブルが空です。schema.sql の内容を確認してください。")
+
+        # 入力の後で失敗すると手間なので、GiNZAの準備は先に済ませる
+        print(f"GiNZA ({config.GINZA_MODEL}) を読み込んでいます...")
+        try:
+            ginza_nlp.load_model()
+        except RuntimeError as error:
+            sys.exit(str(error))
+        sender_classifier.setup(db_saver.load_companies(conn), db_saver.load_ginza_labels(conn))
+
+        worker_id = input_worker_id(workers)
         address, provider, password = input_account()
         blacklist = input_blacklist()
 
@@ -222,8 +242,12 @@ def main() -> None:
         except OSError as error:
             sys.exit(f"メールサーバに接続できません: {error}")
 
+        # 宛先（to_address）は、取得先のメールアドレス（抽出元）として登録する
+        mail_source_id = db_saver.get_or_create_mail_source(
+            conn, worker_id, workers[worker_id], address, config.PROVIDERS[provider]["label"])
+
         print(f"取得期間: {config.START_DATE} 〜 {config.END_DATE}")
-        count = collect(imap, conn, worker_id, blacklist)
+        count = collect(imap, conn, worker_id, mail_source_id, blacklist)
         print("結果: " + " / ".join(f"{key} {value}件" for key, value in count.items()))
     finally:
         if imap is not None:
