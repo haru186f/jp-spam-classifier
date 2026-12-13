@@ -16,6 +16,7 @@ from getpass import getpass
 import config
 import db_saver
 import ginza_nlp
+import pii_remover
 import requirement_classifier
 import sender_classifier
 from mail_parser import get_received_at, parse_mail
@@ -251,8 +252,11 @@ def process_mail(imap, conn, uid: bytes, worker_id: int, mail_source_id: int,
     mail["source_genre_id"] = sender_classifier.classify_sender(mail)
     # 6. 要件ジャンルの分類
     mail["requirement_genre_id"] = requirement_classifier.classify_requirement(mail)
-    # 7. DBに保存
-    db_saver.save_mail(conn, mail)
+    # 7. DBに保存（mails）と、個人情報・固有名詞の除去（processed_mails）。
+    #    除去（正規表現 -> GiNZA）を先に終わらせてから、1つのトランザクションで両方に保存する。
+    #    除去で失敗したメールは mails にも残らないので、もう一度実行すれば取り込み直せる。
+    cleaned = pii_remover.remove_mail(mail)
+    db_saver.save_mail(conn, mail, cleaned)
     return "保存"
 
 
@@ -342,7 +346,9 @@ def main() -> None:
             ginza_nlp.load_model()
         except RuntimeError as error:
             sys.exit(str(error))
-        sender_classifier.setup(db_saver.load_companies(conn), db_saver.load_ginza_labels(conn))
+        ginza_labels = db_saver.load_ginza_labels(conn)
+        sender_classifier.setup(db_saver.load_companies(conn), ginza_labels)
+        pii_remover.setup(ginza_labels, db_saver.load_entity_labels(conn))
 
         limit = input_limit()
         start_at = input_start_at()

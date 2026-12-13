@@ -75,3 +75,9 @@ GINZA_MODEL = "ja_ginza_electra"
 NLP_MAX_CHARS = 1500
 # CUDA対応のGPUとcupyがあるなら True（無い環境で True にしても CPU で動く）
 NLP_USE_GPU = False
+
+# ---- 個人情報・固有名詞の除去（pii_remover.py） ----
+# 分類と違って件名・本文の全体を処理する。GiNZAには、この文字数ほどに区切って渡す
+PII_CHUNK_CHARS = 1000
+# GiNZAに一度にまとめて渡す塊の数。メモリが足りないときは減らす
+PII_BATCH_SIZE = 8
