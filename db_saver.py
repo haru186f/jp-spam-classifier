@@ -7,8 +7,8 @@ import config
 SOURCE_CATEGORY = "個人メールアドレス"
 
 # processed_mails.stage_id（process_stages）
-STAGE_ORIGINAL = 1       # 加工前
-STAGE_ANONYMIZED = 2     # 個人情報＆固有名詞加工
+# 加工前の文字列は mails に残っているので、processed_mails には加工後のものだけを入れる
+STAGE_ANONYMIZED = 1     # 個人情報＆固有名詞加工
 
 
 def connect() -> sqlite3.Connection:
@@ -117,20 +117,22 @@ def _params(mail: dict) -> dict:
 
 def mail_exists(conn, mail: dict) -> bool:
     """
-    同じメール（抽出元・受信日時・送信元・件名・本文が同じ）が登録済みか。
+    同じメール（件名と送信元アドレスが同じ）が登録済みか。
 
-    同じ期間をもう一度取得しても二重登録にならないようにする。
-    SQLiteの IS は NULL どうしも「等しい」と判定する。
+    mails の UNIQUE (subject, from_address) と同じ条件で調べる。
+    同じ期間をもう一度取得しても二重登録にならないようにし、
+    保存の段階で制約違反（IntegrityError）にならないよう先に弾く。
+
+    抽出元・受信日時・本文は見ない（別のアドレスから取得した同じメールも重複になる）。
+    UNIQUE は NULL を「別の値」として扱うので、件名か送信元が無いメールは重複にならない。
+    ここでも = で比べて、NULL は一致しないようにそろえている。
     """
     row = conn.execute(
         """SELECT 1 FROM mails
-           WHERE mail_source_id = :mail_source_id
-             AND received_at IS :received_at
-             AND from_address IS :from_address
-             AND subject IS :subject
-             AND body = :body
+           WHERE subject = :subject
+             AND from_address = :from_address
            LIMIT 1""",
-        _params(mail),
+        {"subject": mail.get("subject"), "from_address": mail.get("from_address")},
     ).fetchone()
     return row is not None
 
@@ -159,35 +161,19 @@ def save_mail(conn, mail: dict, cleaned: dict | None = None) -> int:
         )
         mail_id = cursor.lastrowid
         if cleaned is not None:
-            _insert_processed(conn, mail_id, mail.get("subject"), mail.get("body"),
-                              cleaned, mail.get("extracted_by"))
+            _insert_processed(conn, mail_id, cleaned, mail.get("extracted_by"))
     return mail_id
 
 
 # ---------------------------------------------------------------- 加工済みメールの保存
-def _insert_processed(conn, mail_id: int, subject: str | None, body: str | None,
-                      cleaned: dict, worker_id: int | None) -> None:
+def _insert_processed(conn, mail_id: int, cleaned: dict, worker_id: int | None) -> None:
     """
-    processed_mails に、加工前（stage 1）と個人情報＆固有名詞加工（stage 2）を入れる。commit はしない。
+    processed_mails に、個人情報＆固有名詞加工（stage 1）の結果を入れる。commit はしない。
 
-    stage 2 の parent_processed_id は stage 1 のレコード。加工前がすでにあればそれを使う。
-    stage 2 の version は、すでに加工済みなら次の番号（NGで再加工したときの +1）。
+    加工前の件名・本文は mails に残っているので、ここには入れない。
+    parent_processed_id は NULL（stage 1 に親は無い）。
+    version は、すでに加工済みなら次の番号（NGで再加工したときの +1）。
     """
-    row = conn.execute(
-        "SELECT processed_id FROM processed_mails WHERE mail_id = ? AND stage_id = ? AND version = 1",
-        (mail_id, STAGE_ORIGINAL),
-    ).fetchone()
-    if row is not None:
-        original_id = row[0]
-    else:
-        original_id = conn.execute(
-            """INSERT INTO processed_mails
-                   (mail_id, parent_processed_id, stage_id, version,
-                    processed_subject, processed_body, processed_by)
-               VALUES (?, NULL, ?, 1, ?, ?, ?)""",
-            (mail_id, STAGE_ORIGINAL, subject, body or "", worker_id),
-        ).lastrowid
-
     version = conn.execute(
         "SELECT COALESCE(MAX(version), 0) + 1 FROM processed_mails WHERE mail_id = ? AND stage_id = ?",
         (mail_id, STAGE_ANONYMIZED),
@@ -196,21 +182,20 @@ def _insert_processed(conn, mail_id: int, subject: str | None, body: str | None,
         """INSERT INTO processed_mails
                (mail_id, parent_processed_id, stage_id, version,
                 processed_subject, processed_body, processed_by)
-           VALUES (?, ?, ?, ?, ?, ?, ?)""",
-        (mail_id, original_id, STAGE_ANONYMIZED, version,
+           VALUES (?, NULL, ?, ?, ?, ?, ?)""",
+        (mail_id, STAGE_ANONYMIZED, version,
          cleaned["subject"], cleaned["body"], worker_id),
     )
 
 
-def save_processed_mail(conn, mail_id: int, subject: str | None, body: str | None,
-                        cleaned: dict, worker_id: int | None) -> None:
+def save_processed_mail(conn, mail_id: int, cleaned: dict, worker_id: int | None) -> None:
     """保存済みのメールの加工結果だけを processed_mails に保存する（process_mails.py が使う）。"""
     with conn:
-        _insert_processed(conn, mail_id, subject, body, cleaned, worker_id)
+        _insert_processed(conn, mail_id, cleaned, worker_id)
 
 
 def load_unprocessed_mails(conn) -> list[tuple]:
-    """個人情報＆固有名詞加工（stage 2）がまだのメール (mail_id, subject, body, extracted_by)。"""
+    """個人情報＆固有名詞加工（stage 1）がまだのメール (mail_id, subject, body, extracted_by)。"""
     return conn.execute(
         """SELECT mail_id, subject, body, extracted_by FROM mails
            WHERE NOT EXISTS (SELECT 1 FROM processed_mails
