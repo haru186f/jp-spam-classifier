@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>メール確認・編集</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #f3f5f8; color: #202733; }
+    header { padding: 16px 22px; background: #202b3c; color: white; }
+    header h1 { margin: 0; font-size: 20px; font-weight: 650; }
+    header p { margin: 5px 0 0; color: #d2d9e3; font-size: 13px; }
+    .layout { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 16px; padding: 16px; max-width: 1800px; margin: 0 auto; }
+    .panel { background: white; border: 1px solid #dce2ea; border-radius: 10px; box-shadow: 0 1px 3px #1720330c; }
+    .sidebar { padding: 14px; align-self: start; position: sticky; top: 12px; }
+    .search { display: flex; gap: 7px; }
+    input, textarea, button { font: inherit; }
+    input[type="text"], input[type="number"], textarea { width: 100%; border: 1px solid #bfc9d6; border-radius: 6px; padding: 9px 10px; background: #fff; color: #202733; }
+    input:focus, textarea:focus { outline: 2px solid #8bb9f0; border-color: #397bc6; }
+    button { border: 1px solid #bfc9d6; border-radius: 6px; padding: 8px 12px; background: #fff; color: #202733; cursor: pointer; }
+    button:hover { background: #f0f4f8; }
+    button.primary { background: #245fa8; color: white; border-color: #245fa8; font-weight: 600; }
+    button.primary:hover { background: #1c4f90; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    .list-title { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin: 14px 0 8px; font-weight: 650; font-size: 14px; }
+    #recordList { max-height: calc(100vh - 250px); min-height: 180px; overflow: auto; border-top: 1px solid #e5e9ef; }
+    .record-item { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid #e7ebf0; border-radius: 0; padding: 10px 7px; background: white; }
+    .record-item.active { background: #eaf2fc; box-shadow: inset 3px 0 #286bb4; }
+    .record-id { font-weight: 700; font-size: 13px; }
+    .record-subject { display: block; margin-top: 3px; font-size: 12px; color: #596574; overflow-wrap: anywhere; }
+    .record-status { display: block; margin-top: 4px; color: #637186; font-size: 11px; }
+    .pager { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-top: 10px; font-size: 12px; color: #596574; }
+    .main { min-width: 0; padding: 18px; }
+    .empty { padding: 60px 20px; text-align: center; color: #667385; }
+    .record-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+    .record-heading h2 { margin: 0; font-size: 19px; }
+    .record-heading .sub { color: #647184; font-size: 12px; margin-top: 4px; }
+    .badges { display: flex; flex-wrap: wrap; gap: 6px; }
+    .badge { background: #eef2f6; border: 1px solid #e0e6ed; border-radius: 20px; padding: 4px 9px; font-size: 12px; color: #465365; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+    .field { min-width: 0; }
+    .field.full { grid-column: 1 / -1; }
+    label { display: block; font-size: 13px; font-weight: 650; margin-bottom: 6px; color: #344052; }
+    .readonly { background: #f5f7fa !important; color: #445064 !important; }
+    textarea { resize: vertical; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #originalBody { min-height: 320px; }
+    #processedBody { min-height: 420px; border: 2px solid #6c9dd2; background: #fff; }
+    #comment { min-height: 95px; }
+    .section { border-top: 1px solid #e5e9ef; margin-top: 18px; padding-top: 16px; }
+    .section h3 { margin: 0 0 12px; font-size: 16px; }
+    .review-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
+    #message { font-size: 13px; color: #37613f; }
+    #message.error { color: #b42318; }
+    .muted { color: #697789; font-size: 12px; }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { position: static; }
+      #recordList { max-height: 260px; }
+    }
+    @media (max-width: 620px) {
+      .grid, .review-grid { grid-template-columns: 1fr; }
+      .field.full { grid-column: auto; }
+      .main { padding: 13px; }
+      #originalBody, #processedBody { min-height: 260px; }
+    }
+  </style>
+</head>
+<body>
+<header>
+  <h1>メール確認・編集</h1>
+  <p>SQLiteのメール本文を比較し、加工後本文と確認情報を保存します。</p>
+</header>
+<div class="layout">
+  <aside class="panel sidebar">
+    <div class="search">
+      <input id="searchInput" type="text" placeholder="ID・件名・本文で検索" aria-label="検索">
+      <button id="searchButton" type="button">検索</button>
+    </div>
+    <div class="list-title">
+      <span>メール一覧</span>
+      <span id="totalCount" class="muted">読み込み中</span>
+    </div>
+    <div id="recordList"></div>
+    <div class="pager">
+      <button id="prevPage" type="button">前のページ</button>
+      <span id="pageInfo">-</span>
+      <button id="nextPage" type="button">次のページ</button>
+    </div>
+  </aside>
+
+  <main class="panel main">
+    <div id="emptyState" class="empty">左側の一覧からメールを選択してください。</div>
+    <div id="editor" hidden>
+      <div class="record-heading">
+        <div>
+          <h2 id="recordTitle">処理済みメール</h2>
+          <div class="sub" id="recordSubtitle"></div>
+        </div>
+        <div class="badges">
+          <span class="badge" id="maliciousBadge"></span>
+          <span class="badge" id="sourceGenreBadge"></span>
+          <span class="badge" id="requirementGenreBadge"></span>
+        </div>
+      </div>
+
+      <div class="grid">
+        <div class="field full">
+          <label for="subject">件名</label>
+          <input id="subject" class="readonly" type="text" readonly>
+        </div>
+        <div class="field">
+          <label for="sourceGenreId">取得元ジャンルID</label>
+          <input id="sourceGenreId" class="readonly" type="text" readonly>
+        </div>
+        <div class="field">
+          <label for="requirementId">要件ジャンルID</label>
+          <input id="requirementId" class="readonly" type="text" readonly>
+        </div>
+        <div class="field full">
+          <label for="originalBody">元メール本文（確認用・編集不可）</label>
+          <textarea id="originalBody" class="readonly" readonly spellcheck="false"></textarea>
+        </div>
+        <div class="field full">
+          <label for="processedBody">加工後本文（編集可能）</label>
+          <textarea id="processedBody" spellcheck="false"></textarea>
+        </div>
+      </div>
+
+      <section class="section">
+        <h3>確認情報</h3>
+        <div class="review-grid">
+          <div class="field">
+            <label for="reviewStatus">確認状況</label>
+            <input id="reviewStatus" type="text" list="statusOptions" placeholder="例：未確認 / 正常 / 要修正">
+            <datalist id="statusOptions"></datalist>
+          </div>
+          <div class="field">
+            <label for="errorTypeId">エラー種別ID</label>
+            <input id="errorTypeId" type="number" step="1" placeholder="該当なしの場合は空欄">
+          </div>
+          <div class="field" style="grid-column: 1 / -1">
+            <label for="comment">コメント・修正内容</label>
+            <textarea id="comment" placeholder="確認結果や修正理由など"></textarea>
+          </div>
+        </div>
+        <div class="actions">
+          <button id="saveButton" class="primary" type="button">変更を保存</button>
+          <button id="reloadButton" type="button">DBから再読み込み</button>
+          <span id="message" role="status" aria-live="polite"></span>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<script>
+  const PAGE_SIZE = 30;
+  let currentPage = 1;
+  let totalPages = 1;
+  let currentRecords = [];
+  let currentRecord = null;
+  let searchKeyword = '';
+
+  const $ = (id) => document.getElementById(id);
+  const asText = (value) => value === null || value === undefined ? '' : String(value);
+
+  async function api(url, options = {}) {
+    const response = await fetch(url, {
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      ...options,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+    return payload;
+  }
+
+  function setMessage(message, isError = false) {
+    $('message').textContent = message;
+    $('message').classList.toggle('error', isError);
+  }
+
+  async function loadOptions() {
+    try {
+      const data = await api('/api/options');
+      $('statusOptions').replaceChildren();
+      for (const status of data.review_statuses || []) {
+        const option = document.createElement('option');
+        option.value = status;
+        $('statusOptions').appendChild(option);
+      }
+    } catch (error) {
+      // 候補の取得に失敗しても、確認状況は自由入力できます。
+      console.warn(error);
+    }
+  }
+
+  async function loadRecords(preferredId = null) {
+    const params = new URLSearchParams({ page: currentPage, page_size: PAGE_SIZE, q: searchKeyword });
+    $('recordList').textContent = '読み込み中...';
+    try {
+      const data = await api(`/api/records?${params.toString()}`);
+      currentRecords = data.records;
+      totalPages = data.total_pages;
+      $('totalCount').textContent = `${data.total}件`;
+      $('pageInfo').textContent = `${data.page} / ${data.total_pages}ページ`;
+      $('prevPage').disabled = currentPage <= 1;
+      $('nextPage').disabled = currentPage >= totalPages;
+      renderList();
+
+      if (preferredId !== null) {
+        const found = currentRecords.find(record => Number(record.processed_id) === Number(preferredId));
+        if (found) selectRecord(found);
+      } else if (!currentRecord || !currentRecords.some(r => r.processed_id === currentRecord.processed_id)) {
+        if (currentRecords.length) selectRecord(currentRecords[0]);
+        else showEmpty('該当するメールがありません。');
+      } else {
+        renderList();
+      }
+    } catch (error) {
+      $('recordList').textContent = `読み込みエラー: ${error.message}`;
+      showEmpty(`データを読み込めませんでした: ${error.message}`);
+    }
+  }
+
+  function renderList() {
+    const list = $('recordList');
+    list.replaceChildren();
+    for (const record of currentRecords) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'record-item' + (currentRecord && currentRecord.processed_id === record.processed_id ? ' active' : '');
+      const id = document.createElement('span');
+      id.className = 'record-id';
+      id.textContent = `ID: ${record.processed_id}`;
+      const subject = document.createElement('span');
+      subject.className = 'record-subject';
+      subject.textContent = record.subject || '（件名なし）';
+      const status = document.createElement('span');
+      status.className = 'record-status';
+      status.textContent = `確認状況: ${record.review_status || '未入力'}`;
+      button.append(id, subject, status);
+      button.addEventListener('click', () => selectRecord(record));
+      list.appendChild(button);
+    }
+  }
+
+  function showEmpty(message) {
+    $('editor').hidden = true;
+    $('emptyState').hidden = false;
+    $('emptyState').textContent = message;
+    currentRecord = null;
+  }
+
+  function selectRecord(record) {
+    currentRecord = record;
+    $('emptyState').hidden = true;
+    $('editor').hidden = false;
+    $('recordTitle').textContent = `処理済みメール ID: ${record.processed_id}`;
+    $('recordSubtitle').textContent = '元メール本文と加工後本文を比較・編集できます。';
+    $('maliciousBadge').textContent = `ラベル: ${asText(record.malicious_label) || '未設定'}`;
+    $('sourceGenreBadge').textContent = `取得元: ${asText(record.source_genre_name) || '未設定'}`;
+    $('requirementGenreBadge').textContent = `要件: ${asText(record.requirement_genre_name) || '未設定'}`;
+    $('subject').value = asText(record.subject);
+    $('sourceGenreId').value = asText(record.source_genre_id);
+    $('requirementId').value = asText(record.requirement_genre_id);
+    $('originalBody').value = asText(record.body);
+    $('processedBody').value = asText(record.processed_body);
+    $('reviewStatus').value = asText(record.review_status);
+    $('errorTypeId').value = asText(record.error_type_id);
+    $('comment').value = asText(record.comment);
+    setMessage('');
+    renderList();
+  }
+
+  async function saveCurrent() {
+    if (!currentRecord) return;
+    $('saveButton').disabled = true;
+    setMessage('保存中...');
+    const payload = {
+      processed_body: $('processedBody').value,
+      review_status: $('reviewStatus').value,
+      error_type_id: $('errorTypeId').value,
+      comment: $('comment').value,
+    };
+    try {
+      await api(`/api/records/${encodeURIComponent(currentRecord.processed_id)}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      setMessage('保存しました。');
+      await loadRecords(currentRecord.processed_id);
+    } catch (error) {
+      setMessage(`保存できませんでした: ${error.message}`, true);
+    } finally {
+      $('saveButton').disabled = false;
+    }
+  }
+
+  $('saveButton').addEventListener('click', saveCurrent);
+  $('reloadButton').addEventListener('click', () => loadRecords(currentRecord?.processed_id ?? null));
+  $('prevPage').addEventListener('click', () => { if (currentPage > 1) { currentPage--; loadRecords(); } });
+  $('nextPage').addEventListener('click', () => { if (currentPage < totalPages) { currentPage++; loadRecords(); } });
+  $('searchButton').addEventListener('click', () => {
+    searchKeyword = $('searchInput').value.trim();
+    currentPage = 1;
+    currentRecord = null;
+    loadRecords();
+  });
+  $('searchInput').addEventListener('keydown', event => {
+    if (event.key === 'Enter') $('searchButton').click();
+  });
+
+  loadOptions();
+  loadRecords();
+</script>
+</body>
+</html>
