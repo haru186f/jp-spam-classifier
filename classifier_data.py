@@ -343,6 +343,68 @@ for _name, _aliases in _EXTRA_ALIASES.items():
     COMPANY_ALIASES[_name] = COMPANY_ALIASES.get(_name, []) + _aliases
 
 
+# ---- 2026-12: mails.db の送信元ドメインに基づく確定マッピング ----
+# キーは送信元ドメインの基底ドメイン。サブドメインにも適用する。
+# company_name は companies.company_name と完全一致させる。
+# 一般語・個人用メールドメイン・出所不明のドメインは登録しない。
+SENDER_DOMAIN_COMPANIES = {
+    "amiya.co.jp": "AMIYA",
+    "careerpark.jp": "キャリアパーク",
+    "support-careerpark.jp": "キャリアパーク",
+    "switchbot.jp": "SwitchBot",
+    "switch-bot.com": "SwitchBot",
+    "atcoder.jp": "AtCoder",
+    "nikkeibp.co.jp": "日経BP",
+    "ibc21.co.jp": "アイビーシー",
+    "job-q.me": "JobQ",
+    "netsecurity.ne.jp": "ScanNetSecurity",
+    "codepen.io": "CodePen",
+    "make.com": "Make.com",
+    "feedly.com": "Feedly",
+    "headspace.com": "Headspace",
+    "f2ff.jp": "F2FF",
+    "blocksite.co": "BlockSite",
+    "finds.co.jp": "株式会社find",
+    "openvpn.net": "OpenVPN",
+    "ping-t.com": "Ping-t",
+    "account.sony.com": "Sony Account",
+    "firefox.com": "Mozilla Firefox",
+    "pearson.com": "ピアソンVUE",
+    "myjunban.com": "myJunban",
+    "quizlet.com": "Quizlet",
+    "themindfulnessapp.com": "The Mindfulness App",
+    "aoki-style.com": "AOKI",
+    "jins.com": "JINS",
+    "nw-siken.com": "ネットワークスペシャリストドットコム",
+    "netskope.com": "Netskope",
+    "snar.jp": "sonar ATS",
+}
+
+# ---- 2026-12: 追加企業の曖昧さの少ない別名 ----
+COMPANY_ALIASES.update({
+    "AMIYA": ["アミヤ"],
+    "SwitchBot": ["スイッチボット"],
+    "AtCoder": ["アットコーダー"],
+    "日経BP": ["Nikkei BP", "日経ビーピー", "nikkeibp"],
+    "アイビーシー": ["アイビーシー株式会社"],
+    "JobQ": ["ジョブキュー"],
+    "ScanNetSecurity": ["Scan NetSecurity"],
+    "CodePen": ["コードペン"],
+    "Feedly": ["フィードリー"],
+    "Headspace": ["ヘッドスペース"],
+    "BlockSite": ["ブロックサイト"],
+    "OpenVPN": ["Open VPN"],
+    "Ping-t": ["Ping t"],
+    "Mozilla Firefox": ["Firefox", "Mozilla"],
+    "myJunban": ["my Junban"],
+    "Quizlet": ["クイズレット"],
+    "The Mindfulness App": ["Mindfulness App"],
+    "JINS": ["ジンズ"],
+    "Netskope": ["ネットスコープ"],
+    "ピアソンVUE": ["Pearson VUE", "Pearson"],
+})
+
+
 # ---------------------------------------------------------------- 要件分類
 # キー = requirement_genres.requirement_genre_id
 #   1 アカウント関連 / 2 取引・予約関連 / 3 金銭関連 / 4 サービス利用関連

@@ -39,11 +39,12 @@ class _Alias(NamedTuple):
 _aliases: list[_Alias] | None = None
 _genre_of: dict[str, int] = {}      # 企業名 -> 送信元ジャンルID
 _label_ids: dict[str, int] = {}     # Ginzaのラベル -> 正規化ラベルID
+_domain_companies: dict[str, str] = {}  # 送信元ドメイン -> 企業名
 
 
 def setup(companies: dict[str, int], ginza_labels: dict[str, int]) -> None:
     """DBから読んだマスタを渡して準備する。起動時に1回だけ呼ぶ。"""
-    global _aliases, _genre_of, _label_ids
+    global _aliases, _genre_of, _label_ids, _domain_companies
     owners = defaultdict(set)                       # 別名 -> その別名を持つ企業
     for name in companies:
         for alias in _variants(name):
@@ -56,6 +57,7 @@ def setup(companies: dict[str, int], ginza_labels: dict[str, int]) -> None:
         aliases.append(_Alias(text, term_pattern(text), sorted(names)[0]))
 
     _aliases, _genre_of, _label_ids = aliases, dict(companies), dict(ginza_labels)
+    _domain_companies = dict(classifier_data.SENDER_DOMAIN_COMPANIES)
 
 
 def _variants(name: str) -> set[str]:
@@ -86,6 +88,28 @@ def _is_company_like(ginza_label: str) -> bool:
     return entity_label_id in COMPANY_LIKE_ENTITY_LABEL_IDS
 
 
+def classify_domain(from_address: str | None) -> int | None:
+    """登録済みの送信元ドメインに一致した場合、その企業のジャンルを返す。
+
+    送信元ドメインは本文中に登場する第三者企業より信頼できるため、
+    完全一致またはサブドメイン一致を本文解析より優先する。
+    """
+    if not from_address:
+        return None
+    domain = from_address.rpartition("@")[2].strip().rstrip(".").casefold()
+    if not domain or "@" in domain:
+        return None
+    matches = [
+        (base, company)
+        for base, company in _domain_companies.items()
+        if domain == base or domain.endswith("." + base)
+    ]
+    if not matches:
+        return None
+    _base, company = max(matches, key=lambda item: len(item[0]))
+    return _genre_of.get(company)
+
+
 def classify_sender(mail: dict) -> int | None:
     """
     送信元ジャンル（source_genres.source_genre_id）を返す。分類できなければ None。
@@ -94,6 +118,11 @@ def classify_sender(mail: dict) -> int | None:
     """
     if _aliases is None:
         raise RuntimeError("sender_classifier.setup() を先に呼んでください。")
+    # 送信元ドメインの確定情報を、本文に出てくる他社名より優先する。
+    domain_genre = classify_domain(mail.get("from_address"))
+    if domain_genre is not None:
+        return domain_genre
+
     analysis = ginza_nlp.analyze(mail)
 
     score: dict[str, int] = defaultdict(int)
