@@ -96,6 +96,17 @@ python mail_fetcher.py
 `ginza_labels` に無いラベルの固有表現は置き換えない。`Product_Other` のように細かいラベルは、後ろを削って `Product` として探す。
 同じタグが隣り合う（間が空白だけの）ときは1つにまとめる。1.で入れたタグの上は触らない。
  
+例外として、`<__COMPANY__>`（企業名）・`<__PRODUCT__>`（商品名）になる固有表現に記号が混ざっているときは、次のタグにする（`entity_labels` の 9・10）。
+記号は、句読点・約物（`!` `.` `-` `・` など）と各種記号（`★` `&` `®` など）。文字・数字・空白・長音（ー）は記号に数えない。
+`<__ORGANIZATION__>` など、ほかのタグには適用しない。
+ 
+| 通常のタグ | 記号が混ざっているとき | 例 |
+|---|---|---|
+| `<__COMPANY__>` | `<__COMPANY_WITH_AVOIDANCE__>` | `A★mazon`、`Ｇｏｏｇｌｅ！` |
+| `<__PRODUCT__>` | `<__PRODUCT_WITH_AVOIDANCE__>` | `i-Phone` |
+ 
+`Yahoo!` や `H&M` のように、正規の名前に記号がある企業・商品もこちらになる。
+ 
 3. **保存**: `processed_mails` に1行入れる。
  
 | stage_id | 内容 | parent_processed_id |

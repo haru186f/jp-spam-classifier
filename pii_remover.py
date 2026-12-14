@@ -12,6 +12,8 @@
                   GiNZAのラベル -> ginza_labels -> 正規化ラベルID -> entity_labels の順にたどり、
                   entity_labels の正規化ラベル（<__PERSON__> など）に置き換える。
                   ginza_labels に無いラベルの固有表現は置き換えない。
+                  例外として、企業名（<__COMPANY__>）・商品名（<__PRODUCT__>）になる固有表現に
+                  記号が混ざっているときは、<__COMPANY_WITH_AVOIDANCE__>・<__PRODUCT_WITH_AVOIDANCE__> にする。
 
 1 のあとの文字列を 2 に渡す。1 で入れたタグの上は 2 で触らない。
 分類（送信元・要件）は元の文字列で行うので、このモジュールの結果は分類に影響しない。
@@ -20,6 +22,7 @@
 GiNZAには PII_CHUNK_CHARS 文字ごとに区切って渡す。
 """
 import re
+import unicodedata
 from typing import Callable, NamedTuple
 
 import config
@@ -171,30 +174,62 @@ def _apply_rules(text: str) -> tuple[str, list[tuple[int, int]]]:
 # ---------------------------------------------------------------- 2. GiNZAで置き換えるもの
 _label_ids: dict[str, int] | None = None            # Ginzaのラベル -> 正規化ラベルID（ginza_labels）
 _entity_labels: dict[int, str] = {}                 # 正規化ラベルID -> タグ（entity_labels）
-_tag_cache: dict[str, str | None] = {}
+_id_cache: dict[str, int | None] = {}
 _TAG_RE = re.compile(r"<__[A-Z_]+__>")
+
+# 企業名・商品名に記号が混ざっているときの例外（entity_labels の正規化ラベルID）。
+#   2 <__COMPANY__> -> 9 <__COMPANY_WITH_AVOIDANCE__>
+#   5 <__PRODUCT__> -> 10 <__PRODUCT_WITH_AVOIDANCE__>
+# 9・10 が entity_labels に無いときは、個人情報を残さないよう、ふつうのタグ（2・5）にする。
+_AVOIDANCE_LABEL_IDS = {2: 9, 5: 10}
 
 
 def setup(ginza_labels: dict[str, int], entity_labels: dict[int, str]) -> None:
     """DBから読んだマスタを渡して準備する。起動時に1回だけ呼ぶ。"""
     global _label_ids, _entity_labels
     _label_ids, _entity_labels = dict(ginza_labels), dict(entity_labels)
-    _tag_cache.clear()
+    _id_cache.clear()
 
 
-def _tag_for(ginza_label: str) -> str | None:
-    """GiNZAのラベルに対応するタグ。対応表に無ければ None（置き換えない）。"""
-    if ginza_label not in _tag_cache:
-        tag = None
+def _has_symbol(text: str) -> bool:
+    """
+    記号が1文字でも含まれるか。
+
+    句読点・約物（Unicodeの区分が P: ! . - ・ など）と、各種記号（区分が S: ★ & ® など）が対象。
+    文字・数字・空白・長音（ー）は含まない。
+    """
+    return any(unicodedata.category(char)[0] in "PS" for char in text)
+
+
+def _label_id_for(ginza_label: str) -> int | None:
+    """GiNZAのラベルに対応する正規化ラベルID。対応表に無ければ None（置き換えない）。"""
+    if ginza_label not in _id_cache:
+        found = None
         label = ginza_label
-        while label and tag is None:
+        while label and found is None:
             # "Product_Other" のように細かいラベルは、後ろを削って "Product" として探す
             entity_label_id = _label_ids.get(label)
-            if entity_label_id is not None:
-                tag = _entity_labels.get(entity_label_id)
+            if entity_label_id in _entity_labels:
+                found = entity_label_id
             label = label.rpartition("_")[0]
-        _tag_cache[ginza_label] = tag
-    return _tag_cache[ginza_label]
+        _id_cache[ginza_label] = found
+    return _id_cache[ginza_label]
+
+
+def _tag_for(ginza_label: str, surface: str) -> str | None:
+    """
+    GiNZAの固有表現（ラベルと表層形）に対応するタグ。対応表に無ければ None（置き換えない）。
+
+    企業名・商品名で、表層形に記号が混ざっているときは AVOIDANCE のタグにする。
+    """
+    entity_label_id = _label_id_for(ginza_label)
+    if entity_label_id is None:
+        return None
+    if entity_label_id in _AVOIDANCE_LABEL_IDS and _has_symbol(surface):
+        tag = _entity_labels.get(_AVOIDANCE_LABEL_IDS[entity_label_id])
+        if tag is not None:
+            return tag
+    return _entity_labels[entity_label_id]
 
 
 def _split_chunks(text: str, limit: int) -> list[str]:
@@ -248,6 +283,7 @@ def remove_by_ginza(text: str, protected: list[tuple[int, int]] | None = None) -
     """
     GiNZAの固有表現を、正規化ラベルのタグに置き換える。
 
+    企業名・商品名に記号が混ざっているものは、<__COMPANY_WITH_AVOIDANCE__>・<__PRODUCT_WITH_AVOIDANCE__> にする。
     protected は触らない範囲（正規表現で入れたタグの位置）。省略すると text の中の <__...__> を使う。
     """
     if _label_ids is None:
@@ -262,7 +298,7 @@ def remove_by_ginza(text: str, protected: list[tuple[int, int]] | None = None) -
 
     spans: list[tuple[int, int, str]] = []
     for start, end, label in sorted(_find_entities(text)):
-        tag = _tag_for(label)
+        tag = _tag_for(label, text[start:end])
         if tag is None or any(locked[start:end]):
             continue
         previous = spans[-1] if spans else None
