@@ -1,3 +1,8 @@
 beautifulsoup4
 ginza
 ja-ginza-electra
+numpy
+janome
+keybert
+sentence-transformers
+scikit-learn
