@@ -98,6 +98,52 @@ def get_or_create_mail_source(conn, worker_id: int, worker_name: str,
     return mail_source_id
 
 
+def get_or_create_site_source(conn) -> int:
+    """迷惑メール.jp の mail_source_id を返す。無ければ作る（全作業者で1行）。"""
+    name = "meiwakumail.jp"
+    row = conn.execute(
+        "SELECT mail_source_id FROM mail_sources WHERE mail_source_name = ?", (name,)
+    ).fetchone()
+    if row is not None:
+        return row[0]
+    with conn:
+        cursor = conn.execute(
+            "INSERT INTO mail_sources (source_category, mail_source_name, description) "
+            "VALUES (?, ?, ?)",
+            ("meiwakumail.jp", name, "BeautifulSoupで取得"),
+        )
+    return cursor.lastrowid
+
+
+def site_mail_listed(conn, mail_source_id: int, subject: str | None, received_at) -> bool:
+    """
+    サイトの一覧に出ているメールが登録済みか（件名と受信日時で調べる）。
+
+    件名が無いメールは一覧だけでは区別できないので、False を返して詳細ページで確かめる。
+    """
+    if subject is None:
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM mails WHERE mail_source_id = ? AND subject = ? AND received_at = ? LIMIT 1",
+        (mail_source_id, subject, received_at.strftime("%Y-%m-%d %H:%M:%S")),
+    ).fetchone()
+    return row is not None
+
+
+def site_mail_exists(conn, mail: dict) -> bool:
+    """mail_exists に加えて、件名の無いメールは送信元・受信日時・本文が同じなら登録済みとする。"""
+    if mail.get("subject") is not None:
+        return mail_exists(conn, mail)
+    row = conn.execute(
+        """SELECT 1 FROM mails
+           WHERE subject IS NULL AND from_address IS :from_address
+             AND received_at = :received_at AND body = :body
+           LIMIT 1""",
+        _params(mail),
+    ).fetchone()
+    return row is not None
+
+
 # ---------------------------------------------------------------- メールの保存
 def _params(mail: dict) -> dict:
     received_at = mail.get("received_at")

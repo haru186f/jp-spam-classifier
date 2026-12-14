@@ -6,3 +6,4 @@ janome
 keybert
 sentence-transformers
 scikit-learn
+requests

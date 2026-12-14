@@ -2,6 +2,9 @@
 メール取得モジュール（実行するのはこのファイル）
 
     python mail_fetcher.py
+
+最初に、良性メール（自分のメールボックスからIMAPで取得）か、
+迷惑メール（迷惑メール.jp から取得。処理は spam_fetcher.py）かを選ぶ。
 """
 import imaplib
 import re
@@ -19,7 +22,9 @@ import ginza_nlp
 import pii_remover
 import requirement_classifier
 import sender_classifier
+import spam_fetcher
 from mail_parser import get_received_at, parse_mail
+from spam_categories import CATEGORIES
 
 # 1年分のSEARCH結果は1行が長くなるので、imaplibの上限を広げる
 imaplib._MAXLINE = 10_000_000
@@ -37,6 +42,38 @@ HEADER_BATCH = 500
 
 
 # ---------------------------------------------------------------- 1. ユーザーの入力
+def input_number(prompt: str, choices) -> int:
+    """choices にある番号が入力されるまで聞き直す。"""
+    while True:
+        value = input(prompt).strip()
+        if value.isdecimal() and int(value) in choices:
+            return int(value)
+        print("一覧にある番号を入力してください。")
+
+
+def input_mode() -> int:
+    """1: 良性メール / 2: 迷惑メール"""
+    print("--- 取得するメール ---")
+    print("  1: 良性メール（自分のメールアドレスから）")
+    print("  2: 迷惑メール（meiwakumail.jp から）")
+    return input_number("番号を入力: ", (1, 2))
+
+
+def input_category() -> tuple[int, str, str]:
+    """大分類 -> 小分類の順に番号で選ぶ。(大分類の番号, 小分類名, URLのslug) を返す。"""
+    print("--- 大分類 ---")
+    for genre_id, (name, _) in CATEGORIES.items():
+        print(f"  {genre_id:2d}: {name}")
+    genre_id = input_number("大分類の番号: ", CATEGORIES)
+
+    genre_name, items = CATEGORIES[genre_id]
+    print(f"--- 小分類（{genre_name}） ---")
+    for number, (name, _) in enumerate(items, start=1):
+        print(f"  {number:2d}: {name}")
+    name, slug = items[input_number("小分類の番号: ", range(1, len(items) + 1)) - 1]
+    return genre_id, name, slug
+
+
 def input_limit() -> int:
     """今回新しく保存する件数。空欄なら DEFAULT_LIMIT。"""
     while True:
@@ -64,8 +101,8 @@ def parse_start_at(value: str) -> datetime | None:
     return None
 
 
-def input_start_at() -> datetime:
-    """取得を開始する受信日時（日本時間）。ここから古い方へさかのぼる。"""
+def input_start_at(earliest: date | None = None) -> datetime:
+    """取得を開始する受信日時（日本時間）。ここから古い方へさかのぼる。earliest より前はエラー。"""
     latest = datetime.combine(config.MAX_START_DATE, time(23, 59, 59))
     print("指定した受信日時から、古い方へさかのぼって取得します。")
     print("  入力例: 2026-10-01 または 2026-10-01 18:30")
@@ -78,6 +115,8 @@ def input_start_at() -> datetime:
             print("エラー: 日時の形式が正しくありません。")
         elif start_at > latest:
             print(f"エラー: {config.MAX_START_DATE} より後の日時は指定できません。")
+        elif earliest and start_at.date() < earliest:
+            print(f"エラー: {earliest} より前の日時は指定できません。")
         else:
             return start_at
 
@@ -328,13 +367,57 @@ def collect(imap, conn, worker_id: int, mail_source_id: int, blacklist: set[str]
     return count
 
 
+def run_benign(conn, workers: dict[int, str], worker_id: int,
+               start_at: datetime, limit: int) -> None:
+    """良性メール: 自分のメールボックスからIMAPで取得する。"""
+    address, provider, password = input_account()
+    blacklist = input_blacklist()
+
+    try:
+        imap = connect_imap(address, provider, password)
+    except UnicodeEncodeError:
+        sys.exit("パスワードに全角文字が含まれています。")
+    except imaplib.IMAP4.error as error:
+        sys.exit(f"ログインできません: {error}\n{config.PROVIDERS[provider]['hint']}")
+    except OSError as error:
+        sys.exit(f"メールサーバに接続できません: {error}")
+
+    try:
+        # 宛先（to_address）は、取得先のメールアドレス（抽出元）として登録する
+        mail_source_id = db_saver.get_or_create_mail_source(
+            conn, worker_id, workers[worker_id], address, config.PROVIDERS[provider]["label"])
+
+        print(f"取得条件: {start_at} 以前を新しい順に {limit} 件")
+        try:
+            count = collect(imap, conn, worker_id, mail_source_id, blacklist, start_at, limit)
+        except (imaplib.IMAP4.error, OSError) as error:
+            sys.exit(f"メールの一覧を取得できません: {error}")
+        print_result(count)
+    finally:
+        try:
+            imap.logout()
+        except (imaplib.IMAP4.error, OSError):
+            pass
+
+
+def run_spam(conn, worker_id: int, start_at: datetime, limit: int) -> None:
+    """迷惑メール: 選んだ項目のメールを meiwakumail.jp から取得する。"""
+    genre_id, name, slug = input_category()
+    print(f"取得条件: {name} の {start_at} 以前（{config.SPAM_OLDEST_DATE} まで）を新しい順に {limit} 件")
+    print("サーバに負荷をかけないよう間隔を空けるので、時間がかかります（Ctrl+C で中断できます）。")
+    print_result(spam_fetcher.collect(conn, worker_id, genre_id, slug, start_at, limit))
+
+
+def print_result(count: dict[str, int]) -> None:
+    print("結果: " + " / ".join(f"{key} {value}件" for key, value in count.items()))
+
+
 def main() -> None:
     try:
         conn = db_saver.connect()
     except (sqlite3.Error, OSError) as error:     # OSError: schema.sql が読めない場合など
         sys.exit(f"DBを開けません: {error}")
 
-    imap = None
     try:
         workers = db_saver.get_workers(conn)
         if not workers:
@@ -350,37 +433,15 @@ def main() -> None:
         sender_classifier.setup(db_saver.load_companies(conn), ginza_labels)
         pii_remover.setup(ginza_labels, db_saver.load_entity_labels(conn))
 
+        mode = input_mode()
         limit = input_limit()
-        start_at = input_start_at()
+        start_at = input_start_at(config.SPAM_OLDEST_DATE if mode == 2 else None)
         worker_id = input_worker_id(workers)
-        address, provider, password = input_account()
-        blacklist = input_blacklist()
-
-        try:
-            imap = connect_imap(address, provider, password)
-        except UnicodeEncodeError:
-            sys.exit("パスワードに全角文字が含まれています。")
-        except imaplib.IMAP4.error as error:
-            sys.exit(f"ログインできません: {error}\n{config.PROVIDERS[provider]['hint']}")
-        except OSError as error:
-            sys.exit(f"メールサーバに接続できません: {error}")
-
-        # 宛先（to_address）は、取得先のメールアドレス（抽出元）として登録する
-        mail_source_id = db_saver.get_or_create_mail_source(
-            conn, worker_id, workers[worker_id], address, config.PROVIDERS[provider]["label"])
-
-        print(f"取得条件: {start_at} 以前を新しい順に {limit} 件")
-        try:
-            count = collect(imap, conn, worker_id, mail_source_id, blacklist, start_at, limit)
-        except (imaplib.IMAP4.error, OSError) as error:
-            sys.exit(f"メールの一覧を取得できません: {error}")
-        print("結果: " + " / ".join(f"{key} {value}件" for key, value in count.items()))
+        if mode == 1:
+            run_benign(conn, workers, worker_id, start_at, limit)
+        else:
+            run_spam(conn, worker_id, start_at, limit)
     finally:
-        if imap is not None:
-            try:
-                imap.logout()
-            except (imaplib.IMAP4.error, OSError):
-                pass
         conn.close()
 
 

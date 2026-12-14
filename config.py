@@ -13,6 +13,18 @@ MAX_START_DATE = date(2026, 12, 11)
 DEFAULT_LIMIT = 250
 JST = timezone(timedelta(hours=9))
 
+# ---- 迷惑メール（迷惑メール.jp） ----
+SPAM_BASE_URL = "https://meiwakumail.jp/"
+# これより前の受信日時は取得しない（MAX_START_DATE から1年）
+SPAM_OLDEST_DATE = date(2025, 12, 11)
+# アクセスの間隔（秒）。SPAM_INTERVAL に、0〜SPAM_JITTER のばらつきを足す。短くしないこと
+SPAM_INTERVAL = 3.0
+SPAM_JITTER = 2.0
+SPAM_TIMEOUT = 30
+SPAM_RETRIES = 3           # 429・5xx・通信エラーのときに試す回数
+SPAM_MAX_FAILURES = 5      # 読み取りの失敗がこの回数続いたら中断する
+SPAM_USER_AGENT = "jp-spam-classifier/1.0 (university research; low-rate crawler)"
+
 # ---- 取得するフォルダ ----
 MAILBOXES = ["INBOX"]
 
