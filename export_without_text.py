@@ -11,14 +11,12 @@
 ・元の DB は一切変更しない（バックアップ API で一時コピーを作ってから加工）
 ・subject は NULL、body は ''（NOT NULL 制約のため空文字）にする
 ・VACUUM INTO で書き出すので、削除した本文が空きページに残らない
-・重複検出用に、件名+本文の SHA-256 だけを mail_fingerprints テーブルに残す
-  （ハッシュから本文は復元できない。不要なら --no-fingerprint）
 ・提供者（作業者 ID・作業者名）・件数などを export_meta テーブルに記録する
+  （エクスポートファイルにだけ作る表。統合先には作られない）
 Python 3.8 以上・標準ライブラリのみ。
 """
 import argparse
 import datetime
-import hashlib
 import json
 import os
 import sqlite3
@@ -39,20 +37,6 @@ WATCH_COLUMNS = [
 def die(msg):
     print(f"[エラー] {msg}", file=sys.stderr)
     sys.exit(1)
-
-
-def normalize(s):
-    if s is None:
-        return ""
-    return s.replace("\r\n", "\n").replace("\r", "\n").strip()
-
-
-def fingerprint(subject, body):
-    h = hashlib.sha256()
-    h.update(normalize(subject).encode("utf-8"))
-    h.update(b"\x00")
-    h.update(normalize(body).encode("utf-8"))
-    return h.hexdigest()
 
 
 def table_names(con):
@@ -107,8 +91,6 @@ def main():
     ap.add_argument("src", help="自分の DB ファイル")
     ap.add_argument("-o", "--output", help="出力ファイル（省略時: export_<作業者ID>_<作業者名>.db）")
     ap.add_argument("--worker-id", type=int, help="自分の作業者ID（省略時は一覧から選ぶ）")
-    ap.add_argument("--no-fingerprint", action="store_true",
-                    help="重複検出用ハッシュ（mail_fingerprints）を作らない")
     args = ap.parse_args()
 
     src = os.path.abspath(args.src)
@@ -156,20 +138,10 @@ def main():
         t.execute("PRAGMA secure_delete = ON")
         t.execute("PRAGMA foreign_keys = OFF")  # 加工中に CASCADE 等が走らないように
 
-        # 2) 重複検出用ハッシュ
-        use_fp = not args.no_fingerprint
-        if use_fp:
-            t.execute("""CREATE TABLE mail_fingerprints (
-                mail_id      INTEGER PRIMARY KEY REFERENCES mails (mail_id) ON DELETE CASCADE,
-                fingerprint  TEXT    NOT NULL)""")
-            rows = t.execute("SELECT mail_id, subject, body FROM mails").fetchall()
-            t.executemany("INSERT INTO mail_fingerprints VALUES (?, ?)",
-                          [(mid, fingerprint(sub, body)) for mid, sub, body in rows])
-
-        # 3) 件名・本文を消す
+        # 2) 件名・本文を消す
         t.execute("UPDATE mails SET subject = NULL, body = ''")
 
-        # 4) メタ情報
+        # 3) メタ情報
         counts = {tb: t.execute(f'SELECT COUNT(*) FROM "{tb}"').fetchone()[0]
                   for tb in sorted(table_names(t))}
         meta = {
@@ -178,7 +150,6 @@ def main():
             "label": worker_name,
             "source_file": os.path.basename(src),
             "exported_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "fingerprint": "sha256(subject\\0body)" if use_fp else "none",
             "row_counts": json.dumps(counts, ensure_ascii=False),
             "tool_version": TOOL_VERSION,
             "sqlite_version": sqlite3.sqlite_version,
@@ -189,7 +160,7 @@ def main():
 
         fk_errors = t.execute("PRAGMA foreign_key_check").fetchall()
 
-        # 5) 生きているデータだけを新ファイルへ書き出す（消した本文は残らない）
+        # 4) 生きているデータだけを新ファイルへ書き出す（消した本文は残らない）
         try:
             t.execute("VACUUM INTO ?", (out,))
             t.close()
@@ -201,7 +172,7 @@ def main():
     finally:
         remove_quietly(tmp)
 
-    # 6) 検証
+    # 5) 検証
     v = sqlite3.connect(out)
     v.execute("PRAGMA journal_mode = DELETE")  # 1 ファイルで完結させる（Drive 同期向け）
     left = v.execute(

@@ -10,20 +10,14 @@
   （外部キー・processed_mails の親子関係もすべて付け替える）
 ・マスタ（workers, companies, mail_sources など）は名前で突き合わせて 1 つにまとめる
   固定 ID のマスタは、名前が同じなら既存 ID を使い、無ければ元の ID のまま追加する
-・どのファイルの何番が何番になったかを merge_id_map に記録する
-  → 各自が自分の元 DB で件名・本文を引き直せる
+・統合先のテーブル・列・制約・インデックスは元の DB と同じ（統合用のテーブルは追加しない）
 ・件名・本文が残っている DB（未エクスポート）は受け付けない
-・mail_fingerprints（件名+本文のハッシュ）が同じメールは 1 件だけ残して削除し、
-  残した／削除したメールを CSV に書き出す（--keep-duplicates で削除しない）
 ・統合は毎回まっさらな出力を作り直す方式。途中で失敗したら出力は作られない
 Python 3.8 以上・標準ライブラリのみ。
 """
 import argparse
-import csv
-import datetime
 import glob
 import hashlib
-import json
 import os
 import pathlib
 import sqlite3
@@ -71,9 +65,8 @@ DATA = [
 ]
 
 SPECIAL = {"ginza_labels", "source_mailboxes"}
-EXPORT_ONLY = {"export_meta", "mail_fingerprints"}
-MERGE_TABLES = {"merge_sources", "merge_id_map"}
-KNOWN = {t for t, *_ in MASTERS} | {t for t, *_ in DATA} | SPECIAL | EXPORT_ONLY | MERGE_TABLES
+EXPORT_ONLY = {"export_meta", "mail_fingerprints"}  # エクスポートファイルにだけある表（統合先には作らない）
+KNOWN = {t for t, *_ in MASTERS} | {t for t, *_ in DATA} | SPECIAL | EXPORT_ONLY
 
 
 class MergeError(Exception):
@@ -202,8 +195,8 @@ def merge_mailboxes(out, src, idmap, label, use_cols):
         insert(out, "source_mailboxes", row)
 
 
-def merge_data(out, src, table, pk, fks, idmap, label, use_cols, source_no):
-    id_rows = []
+def merge_data(out, src, table, pk, fks, idmap, label, use_cols):
+    count = 0
     parents = []
     for row in src_rows(src, table, use_cols, pk):
         old = row.pop(pk)
@@ -215,7 +208,7 @@ def merge_data(out, src, table, pk, fks, idmap, label, use_cols, source_no):
         map_fks(row, fks, idmap, table, label, skip=skip)
         new = insert(out, table, row)
         idmap[table][old] = new
-        id_rows.append((source_no, table, old, new))
+        count += 1
         if table == "processed_mails" and old_parent is not None:
             parents.append((new, old_parent))
     for new, old_parent in parents:  # 親子関係を張り直す
@@ -223,71 +216,7 @@ def merge_data(out, src, table, pk, fks, idmap, label, use_cols, source_no):
         if np is None:
             raise MergeError(f"{label}: processed_mails の親 ID {old_parent} が元 DB にありません")
         out.execute("UPDATE processed_mails SET parent_processed_id = ? WHERE processed_id = ?", (np, new))
-    out.executemany("INSERT INTO merge_id_map VALUES (?, ?, ?, ?)", id_rows)
-    return len(id_rows)
-
-
-REVIEWED_COUNT_SQL = """
-    SELECT COUNT(*) FROM reviews
-    WHERE review_status <> '未確認'
-      AND (mail_id = :m OR processed_id IN (SELECT processed_id FROM processed_mails WHERE mail_id = :m))"""
-
-
-def remove_duplicates(out):
-    """件名+本文が完全一致するメールを 1 件だけ残して削除する。
-
-    残すのは「確認済み（未確認以外）のレビューが多い → 加工済みメールが多い → 先に統合された」順で 1 件。
-    削除するメールの加工済みメール・特徴量・レビューは CASCADE で一緒に消える。
-    水増しの元メール（base_mail_id）と水増し結果（augmented_mail_id）は残すメールに付け替える。
-    """
-    out.execute("""CREATE TABLE merge_removed_duplicates (
-        removed_mail_id   INTEGER PRIMARY KEY,                               -- 削除した統合先 mail_id
-        kept_mail_id      INTEGER NOT NULL REFERENCES mails (mail_id),        -- 代わりに残したメール
-        source_no         INTEGER REFERENCES merge_sources (source_no),       -- 削除したメールの提供元
-        original_mail_id  INTEGER,                                            -- 提供者の元 DB での mail_id
-        fingerprint       TEXT    NOT NULL)""")
-    fps = [r[0] for r in out.execute(
-        "SELECT fingerprint FROM mail_fingerprints GROUP BY fingerprint HAVING COUNT(*) > 1 ORDER BY MIN(mail_id)")]
-    report, label_conflicts = [], 0
-    for fp in fps:
-        ids = [r[0] for r in out.execute(
-            "SELECT mail_id FROM mail_fingerprints WHERE fingerprint = ? ORDER BY mail_id", (fp,))]
-        info = {}
-        for mid in ids:
-            reviewed = out.execute(REVIEWED_COUNT_SQL, {"m": mid}).fetchone()[0]
-            processed = out.execute("SELECT COUNT(*) FROM processed_mails WHERE mail_id = ?", (mid,)).fetchone()[0]
-            label = out.execute("SELECT malicious_label FROM mails WHERE mail_id = ?", (mid,)).fetchone()[0]
-            src = out.execute(
-                "SELECT m.source_no, m.old_id, s.label, s.file_name FROM merge_id_map m "
-                "JOIN merge_sources s USING (source_no) WHERE m.table_name = 'mails' AND m.new_id = ?",
-                (mid,)).fetchone() or (None, None, None, None)
-            info[mid] = (reviewed, processed, label, src)
-        keep = min(ids, key=lambda m: (-info[m][0], -info[m][1], m))
-        if len({info[m][2] for m in ids}) > 1:
-            label_conflicts += 1
-        for mid in ids:
-            reviewed, processed, label, (source_no, old_id, provider, fname) = info[mid]
-            report.append((fp, "残した" if mid == keep else "削除", mid, keep, provider, fname, old_id,
-                           label, reviewed, processed))
-            if mid == keep:
-                continue
-            out.execute("UPDATE source_llm_configs SET base_mail_id = ? WHERE base_mail_id = ?", (keep, mid))
-            if out.execute("SELECT 1 FROM augmentation_results WHERE augmented_mail_id = ?", (keep,)).fetchone():
-                out.execute("DELETE FROM augmentation_results WHERE augmented_mail_id = ?", (mid,))
-            else:
-                out.execute("UPDATE augmentation_results SET augmented_mail_id = ? WHERE augmented_mail_id = ?",
-                            (keep, mid))
-            out.execute("INSERT INTO merge_removed_duplicates VALUES (?, ?, ?, ?, ?)",
-                        (mid, keep, source_no, old_id, fp))
-            out.execute("DELETE FROM mails WHERE mail_id = ?", (mid,))
-            # 元の番号から引いたときに、残したメールにたどり着けるようにする
-            out.execute("UPDATE merge_id_map SET new_id = ? WHERE table_name = 'mails' AND new_id = ?", (keep, mid))
-    # 一緒に消えた加工済みメール・特徴量・レビュー等の対応表を掃除
-    for table, pk in (("processed_mails", "processed_id"), ("ml_features", "ml_features_id"),
-                      ("reviews", "review_id"), ("augmentation_results", "augmentation_result_id")):
-        out.execute(f"DELETE FROM merge_id_map WHERE table_name = ? AND new_id NOT IN (SELECT {pk} FROM {table})",
-                    (table,))
-    return len(fps), report, label_conflicts
+    return count
 
 
 def create_output(out, first):
@@ -297,29 +226,12 @@ def create_output(out, first):
     later = []
     for typ, name, sql in objs:
         if typ == "table":
-            if name in EXPORT_ONLY or name in MERGE_TABLES:
+            if name in EXPORT_ONLY:
                 continue
             out.execute(sql)
         else:
             later.append((typ, name, sql))
-    out.execute("""CREATE TABLE IF NOT EXISTS mail_fingerprints (
-        mail_id      INTEGER PRIMARY KEY REFERENCES mails (mail_id) ON DELETE CASCADE,
-        fingerprint  TEXT    NOT NULL)""")
-    out.execute("""CREATE TABLE merge_sources (
-        source_no    INTEGER PRIMARY KEY,
-        worker_id    INTEGER REFERENCES workers (worker_id),  -- 提供者（統合先の作業者ID）
-        label        TEXT,                                   -- 提供者の作業者名
-        file_name    TEXT,
-        file_sha256  TEXT UNIQUE,
-        merged_at    TEXT,
-        export_meta  TEXT,
-        row_counts   TEXT)""")
-    out.execute("""CREATE TABLE merge_id_map (
-        source_no    INTEGER NOT NULL REFERENCES merge_sources (source_no),
-        table_name   TEXT    NOT NULL,
-        old_id       INTEGER NOT NULL,
-        new_id       INTEGER NOT NULL,
-        PRIMARY KEY (source_no, table_name, old_id))""")
+    out.execute(f"PRAGMA user_version = {int(first.execute('PRAGMA user_version').fetchone()[0])}")
     return later
 
 
@@ -328,8 +240,6 @@ def main():
     ap.add_argument("inputs", nargs="+", help="エクスポート済み DB ファイル、またはそれらが入ったフォルダ")
     ap.add_argument("-o", "--output", required=True, help="統合先 DB ファイル")
     ap.add_argument("--force", action="store_true", help="統合先が既にあれば作り直す")
-    ap.add_argument("--keep-duplicates", action="store_true",
-                    help="件名+本文が完全一致するメールを削除せずに全部残す")
     args = ap.parse_args()
 
     output = os.path.abspath(args.output)
@@ -350,7 +260,6 @@ def main():
     try:
         out = sqlite3.connect(tmp, isolation_level=None)
         out.execute("PRAGMA foreign_keys = ON")
-        idmap_all = []
         later = None
         base_sig = None
         seen_hash = {}
@@ -399,13 +308,6 @@ def main():
 
             out.execute("BEGIN")
             idmap = {t: {} for t in [m[0] for m in MASTERS] + [d[0] for d in DATA]}
-            cur = out.execute(
-                "INSERT INTO merge_sources (label, file_name, file_sha256, merged_at, export_meta) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (label, name, digest, datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                 json.dumps(meta, ensure_ascii=False)))
-            source_no = cur.lastrowid
-
             for table, pk, nk, fks in MASTERS:
                 cols = use_cols(table)
                 if cols is not None:
@@ -419,27 +321,13 @@ def main():
             for table, pk, fks in DATA:
                 cols = use_cols(table)
                 counts[table] = 0 if cols is None else merge_data(
-                    out, src, table, pk, fks, idmap, label, cols, source_no)
+                    out, src, table, pk, fks, idmap, label, cols)
 
-            if "mail_fingerprints" in tables:
-                fp = [(idmap["mails"][mid], f) for mid, f in
-                      src.execute("SELECT mail_id, fingerprint FROM mail_fingerprints")
-                      if mid in idmap["mails"]]
-                out.executemany("INSERT INTO mail_fingerprints VALUES (?, ?)", fp)
-            else:
-                warn("mail_fingerprints が無いため、このファイルのメールは重複検出の対象外です")
-
-            provider_id = None
             if "worker_name" in meta:
-                hit = out.execute("SELECT worker_id FROM workers WHERE worker_name = ?",
-                                  (meta["worker_name"],)).fetchone()
-                provider_id = hit[0] if hit else None
-                if provider_id in providers:
-                    warn(f"作業者「{label}」のファイルが複数あります（{providers[provider_id]} と {name}）。"
+                if label in providers:
+                    warn(f"作業者「{label}」のファイルが複数あります（{providers[label]} と {name}）。"
                          f"古いファイルが残っていないか確認してください")
-                providers.setdefault(provider_id, name)
-            out.execute("UPDATE merge_sources SET row_counts = ?, worker_id = ? WHERE source_no = ?",
-                        (json.dumps(counts, ensure_ascii=False), provider_id, source_no))
+                providers.setdefault(label, name)
             out.execute("COMMIT")
             src.close()
             summary.append((label, name, counts))
@@ -449,12 +337,6 @@ def main():
 
         if later is None:
             raise MergeError("統合できる DB がありませんでした")
-
-        groups, report, label_conflicts = 0, [], 0
-        if not args.keep_duplicates:
-            out.execute("BEGIN")
-            groups, report, label_conflicts = remove_duplicates(out)
-            out.execute("COMMIT")
 
         for typ, name, sql in later:  # インデックス・ビュー・トリガーは最後に作る
             out.execute(sql)
@@ -466,16 +348,6 @@ def main():
         if ok != "ok":
             raise MergeError(f"integrity_check: {ok}")
 
-        if args.keep_duplicates:
-            report = [(fp, "重複", mid, None, lab, fn, old, None, None, None) for fp, mid, lab, fn, old in out.execute("""
-                SELECT f.fingerprint, f.mail_id, s.label, s.file_name, m.old_id
-                FROM mail_fingerprints f
-                JOIN merge_id_map m ON m.table_name = 'mails' AND m.new_id = f.mail_id
-                JOIN merge_sources s ON s.source_no = m.source_no
-                WHERE f.fingerprint IN (SELECT fingerprint FROM mail_fingerprints
-                                        GROUP BY fingerprint HAVING COUNT(*) > 1)
-                ORDER BY f.fingerprint, f.mail_id""")]
-            groups = len({r[0] for r in report})
         remaining = out.execute("SELECT COUNT(*) FROM mails").fetchone()[0]
         out.execute("PRAGMA journal_mode = DELETE")
         out.close()
@@ -492,24 +364,7 @@ def main():
         sys.exit(1)
 
     print(f"\n統合しました: {output}")
-    total = sum(c["mails"] for _, _, c in summary)
-    print(f"  {len(summary)} ファイル / 取り込んだメール {total} 件 / 統合後のメール {remaining} 件")
-    if report:
-        csv_path = os.path.splitext(output)[0] + "_duplicates.csv"
-        with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
-            w = csv.writer(f)
-            w.writerow(["fingerprint", "action", "merged_mail_id", "kept_mail_id", "label", "file_name",
-                        "original_mail_id", "malicious_label", "reviewed_count", "processed_count"])
-            w.writerows(report)
-        if args.keep_duplicates:
-            print(f"  [要確認] 件名+本文が完全一致するメールが {groups} 組（{len(report)} 件）あります → {csv_path}")
-        else:
-            removed = sum(1 for r in report if r[1] == "削除")
-            print(f"  [重複除去] 件名+本文が完全一致するメール {groups} 組から {removed} 件を削除し、"
-                  f"各組 1 件だけ残しました → {csv_path}")
-        if label_conflicts:
-            print(f"  [要確認] うち {label_conflicts} 組は良性/迷惑のラベルが食い違っています"
-                  f"（CSV の malicious_label 列）。残したメールのラベルを確認してください")
+    print(f"  {len(summary)} ファイル / メール合計 {remaining} 件")
 
 
 if __name__ == "__main__":

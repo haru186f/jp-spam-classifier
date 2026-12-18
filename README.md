@@ -97,8 +97,7 @@ python export_without_text.py db/mails.db
 - `workers` の一覧から自分の作業者IDを選ぶ（`mail_fetcher.py` と同じ一覧）。`--worker-id 6` で指定すれば選択を省ける。
 - `export_<作業者ID>_<作業者名>.db`（例: `export_6_大川晴矢.db`）ができる（`-o` で出力先を指定できる）。元のDBは変更しない。
 - `mails.subject` は NULL、`mails.body` は `''`（NOT NULL制約のため空文字）にする。`VACUUM INTO` で書き出すので、消した本文がファイルの空き領域に残らない。
-- 完全重複の検出用に、件名＋本文のSHA-256だけを `mail_fingerprints` に残す（本文は復元できない）。不要なら `--no-fingerprint`。
-- 提供者（作業者ID・作業者名）・元ファイル名・件数を `export_meta` に記録する。
+- 提供者（作業者ID・作業者名）・元ファイル名・件数を `export_meta` に記録する。このテーブルはエクスポートファイルにだけ作り、統合先には作らない。
 - `processed_mails` の加工後テキスト、`reviews.comment`、`source_llm_configs.prompt_template`、`source_mailboxes.email_address` はそのまま残る。
 
 **まとめ役: 統合**
@@ -108,17 +107,13 @@ python merge_exports.py db/exports -o db/merged.db
 ```
 
 - フォルダを指定すると中の `*.db` をすべて読む。ファイルを並べて指定してもよい。
+- 統合先のテーブル・列・制約・インデックスは元のDBと同じ（1つ目のファイルの定義をそのまま使う）。統合用のテーブルやファイルは追加しない。
 - `mail_id`・`processed_id` など連番のIDは統合先で振り直し、外部キーと `parent_processed_id` を付け替える。
 - マスタ（`workers`・`companies`・`mail_sources` など）は名前で突き合わせる。名前が同じなら既存のIDを使い、無ければ元のIDのまま追加する（使用済みなら新しいIDにして警告）。
-- どのファイルの何番が何番になったかを `merge_id_map`、取り込んだファイルと提供者（統合先の `worker_id`）を `merge_sources` に記録する。
-- 同じ作業者のファイルが複数あると警告する（古いエクスポートの消し忘れ対策）。統合後のDBで見つけたメールは、提供者が自分の元DBで `original_mail_id` を引けば件名・本文を確認できる。
 - 件名・本文が残っているDB（エクスポートしていないDB）は受け付けない。
-- `mail_fingerprints`（件名＋本文のハッシュ）が一致するメールは、1件だけ残して削除する。残すのは、確認済み（`未確認` 以外）のレビューが多い → `processed_mails` が多い → 先に統合された、の順で1件。
-  - 削除したメールの `processed_mails`・`ml_features`・`reviews` は CASCADE で一緒に消える。`source_llm_configs.base_mail_id` と `augmentation_results.augmented_mail_id` は残したメールに付け替える。
-  - 削除したメールは `merge_removed_duplicates` に記録し、`merge_id_map` の元の番号は残したメールに対応付ける。
-  - 残した／削除したメールの一覧を `<出力名>_duplicates.csv` に書き出す。良性/迷惑のラベルが食い違う組があれば警告する。
-  - 削除せずに全部残すときは `--keep-duplicates`。
+- 同じファイルが2つあれば片方をスキップし、同じ作業者のファイルが複数あれば警告する（古いエクスポートの消し忘れ対策）。
 - 毎回まっさらな出力を作り直す。途中でエラーになったら出力は作らない。作り直すときは `--force`。
+- 重複の排除はしない。各自のDB内の重複は取得時に `UNIQUE(subject, from_address)` で防がれている。統合先では件名が NULL のため、この制約は効かない。
 - `ml_features.cnn_image_dir` は各自のPCのパスのまま入る。
 
 ## 動作の決まりごと
