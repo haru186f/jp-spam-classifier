@@ -348,6 +348,7 @@ def collect(imap, conn, worker_id: int, mail_source_id: int, blacklist: set[str]
             # 通信が切れた場合は続けられないので中断する
             print(f"\n通信が切れました。残り {limit - count['保存']} 件は、"
                   "件数を指定してもう一度実行してください。")
+            print(f"\n通信が切れました（{type(error).__name__}: {error}）。…")
             break
         except Exception as error:                # 1通の不具合で全体を止めない
             count["失敗"] += 1
