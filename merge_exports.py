@@ -13,7 +13,8 @@
 ・どのファイルの何番が何番になったかを merge_id_map に記録する
   → 各自が自分の元 DB で件名・本文を引き直せる
 ・件名・本文が残っている DB（未エクスポート）は受け付けない
-・mail_fingerprints が同じメール（完全重複の疑い）を CSV に書き出す（削除はしない）
+・mail_fingerprints（件名+本文のハッシュ）が同じメールは 1 件だけ残して削除し、
+  残した／削除したメールを CSV に書き出す（--keep-duplicates で削除しない）
 ・統合は毎回まっさらな出力を作り直す方式。途中で失敗したら出力は作られない
 Python 3.8 以上・標準ライブラリのみ。
 """
@@ -226,6 +227,69 @@ def merge_data(out, src, table, pk, fks, idmap, label, use_cols, source_no):
     return len(id_rows)
 
 
+REVIEWED_COUNT_SQL = """
+    SELECT COUNT(*) FROM reviews
+    WHERE review_status <> '未確認'
+      AND (mail_id = :m OR processed_id IN (SELECT processed_id FROM processed_mails WHERE mail_id = :m))"""
+
+
+def remove_duplicates(out):
+    """件名+本文が完全一致するメールを 1 件だけ残して削除する。
+
+    残すのは「確認済み（未確認以外）のレビューが多い → 加工済みメールが多い → 先に統合された」順で 1 件。
+    削除するメールの加工済みメール・特徴量・レビューは CASCADE で一緒に消える。
+    水増しの元メール（base_mail_id）と水増し結果（augmented_mail_id）は残すメールに付け替える。
+    """
+    out.execute("""CREATE TABLE merge_removed_duplicates (
+        removed_mail_id   INTEGER PRIMARY KEY,                               -- 削除した統合先 mail_id
+        kept_mail_id      INTEGER NOT NULL REFERENCES mails (mail_id),        -- 代わりに残したメール
+        source_no         INTEGER REFERENCES merge_sources (source_no),       -- 削除したメールの提供元
+        original_mail_id  INTEGER,                                            -- 提供者の元 DB での mail_id
+        fingerprint       TEXT    NOT NULL)""")
+    fps = [r[0] for r in out.execute(
+        "SELECT fingerprint FROM mail_fingerprints GROUP BY fingerprint HAVING COUNT(*) > 1 ORDER BY MIN(mail_id)")]
+    report, label_conflicts = [], 0
+    for fp in fps:
+        ids = [r[0] for r in out.execute(
+            "SELECT mail_id FROM mail_fingerprints WHERE fingerprint = ? ORDER BY mail_id", (fp,))]
+        info = {}
+        for mid in ids:
+            reviewed = out.execute(REVIEWED_COUNT_SQL, {"m": mid}).fetchone()[0]
+            processed = out.execute("SELECT COUNT(*) FROM processed_mails WHERE mail_id = ?", (mid,)).fetchone()[0]
+            label = out.execute("SELECT malicious_label FROM mails WHERE mail_id = ?", (mid,)).fetchone()[0]
+            src = out.execute(
+                "SELECT m.source_no, m.old_id, s.label, s.file_name FROM merge_id_map m "
+                "JOIN merge_sources s USING (source_no) WHERE m.table_name = 'mails' AND m.new_id = ?",
+                (mid,)).fetchone() or (None, None, None, None)
+            info[mid] = (reviewed, processed, label, src)
+        keep = min(ids, key=lambda m: (-info[m][0], -info[m][1], m))
+        if len({info[m][2] for m in ids}) > 1:
+            label_conflicts += 1
+        for mid in ids:
+            reviewed, processed, label, (source_no, old_id, provider, fname) = info[mid]
+            report.append((fp, "残した" if mid == keep else "削除", mid, keep, provider, fname, old_id,
+                           label, reviewed, processed))
+            if mid == keep:
+                continue
+            out.execute("UPDATE source_llm_configs SET base_mail_id = ? WHERE base_mail_id = ?", (keep, mid))
+            if out.execute("SELECT 1 FROM augmentation_results WHERE augmented_mail_id = ?", (keep,)).fetchone():
+                out.execute("DELETE FROM augmentation_results WHERE augmented_mail_id = ?", (mid,))
+            else:
+                out.execute("UPDATE augmentation_results SET augmented_mail_id = ? WHERE augmented_mail_id = ?",
+                            (keep, mid))
+            out.execute("INSERT INTO merge_removed_duplicates VALUES (?, ?, ?, ?, ?)",
+                        (mid, keep, source_no, old_id, fp))
+            out.execute("DELETE FROM mails WHERE mail_id = ?", (mid,))
+            # 元の番号から引いたときに、残したメールにたどり着けるようにする
+            out.execute("UPDATE merge_id_map SET new_id = ? WHERE table_name = 'mails' AND new_id = ?", (keep, mid))
+    # 一緒に消えた加工済みメール・特徴量・レビュー等の対応表を掃除
+    for table, pk in (("processed_mails", "processed_id"), ("ml_features", "ml_features_id"),
+                      ("reviews", "review_id"), ("augmentation_results", "augmentation_result_id")):
+        out.execute(f"DELETE FROM merge_id_map WHERE table_name = ? AND new_id NOT IN (SELECT {pk} FROM {table})",
+                    (table,))
+    return len(fps), report, label_conflicts
+
+
 def create_output(out, first):
     objs = first.execute(
         "SELECT type, name, sql FROM sqlite_master "
@@ -264,6 +328,8 @@ def main():
     ap.add_argument("inputs", nargs="+", help="エクスポート済み DB ファイル、またはそれらが入ったフォルダ")
     ap.add_argument("-o", "--output", required=True, help="統合先 DB ファイル")
     ap.add_argument("--force", action="store_true", help="統合先が既にあれば作り直す")
+    ap.add_argument("--keep-duplicates", action="store_true",
+                    help="件名+本文が完全一致するメールを削除せずに全部残す")
     args = ap.parse_args()
 
     output = os.path.abspath(args.output)
@@ -383,6 +449,13 @@ def main():
 
         if later is None:
             raise MergeError("統合できる DB がありませんでした")
+
+        groups, report, label_conflicts = 0, [], 0
+        if not args.keep_duplicates:
+            out.execute("BEGIN")
+            groups, report, label_conflicts = remove_duplicates(out)
+            out.execute("COMMIT")
+
         for typ, name, sql in later:  # インデックス・ビュー・トリガーは最後に作る
             out.execute(sql)
 
@@ -393,14 +466,17 @@ def main():
         if ok != "ok":
             raise MergeError(f"integrity_check: {ok}")
 
-        dups = out.execute("""
-            SELECT f.fingerprint, f.mail_id, s.label, s.file_name, m.old_id
-            FROM mail_fingerprints f
-            JOIN merge_id_map m ON m.table_name = 'mails' AND m.new_id = f.mail_id
-            JOIN merge_sources s ON s.source_no = m.source_no
-            WHERE f.fingerprint IN (SELECT fingerprint FROM mail_fingerprints
-                                    GROUP BY fingerprint HAVING COUNT(*) > 1)
-            ORDER BY f.fingerprint, f.mail_id""").fetchall()
+        if args.keep_duplicates:
+            report = [(fp, "重複", mid, None, lab, fn, old, None, None, None) for fp, mid, lab, fn, old in out.execute("""
+                SELECT f.fingerprint, f.mail_id, s.label, s.file_name, m.old_id
+                FROM mail_fingerprints f
+                JOIN merge_id_map m ON m.table_name = 'mails' AND m.new_id = f.mail_id
+                JOIN merge_sources s ON s.source_no = m.source_no
+                WHERE f.fingerprint IN (SELECT fingerprint FROM mail_fingerprints
+                                        GROUP BY fingerprint HAVING COUNT(*) > 1)
+                ORDER BY f.fingerprint, f.mail_id""")]
+            groups = len({r[0] for r in report})
+        remaining = out.execute("SELECT COUNT(*) FROM mails").fetchone()[0]
         out.execute("PRAGMA journal_mode = DELETE")
         out.close()
         os.replace(tmp, output)
@@ -417,15 +493,23 @@ def main():
 
     print(f"\n統合しました: {output}")
     total = sum(c["mails"] for _, _, c in summary)
-    print(f"  {len(summary)} ファイル / メール合計 {total} 件")
-    if dups:
+    print(f"  {len(summary)} ファイル / 取り込んだメール {total} 件 / 統合後のメール {remaining} 件")
+    if report:
         csv_path = os.path.splitext(output)[0] + "_duplicates.csv"
         with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
-            w.writerow(["fingerprint", "merged_mail_id", "label", "file_name", "original_mail_id"])
-            w.writerows(dups)
-        groups = len({d[0] for d in dups})
-        print(f"  [要確認] 件名+本文が完全一致するメールが {groups} 組（{len(dups)} 件）あります → {csv_path}")
+            w.writerow(["fingerprint", "action", "merged_mail_id", "kept_mail_id", "label", "file_name",
+                        "original_mail_id", "malicious_label", "reviewed_count", "processed_count"])
+            w.writerows(report)
+        if args.keep_duplicates:
+            print(f"  [要確認] 件名+本文が完全一致するメールが {groups} 組（{len(report)} 件）あります → {csv_path}")
+        else:
+            removed = sum(1 for r in report if r[1] == "削除")
+            print(f"  [重複除去] 件名+本文が完全一致するメール {groups} 組から {removed} 件を削除し、"
+                  f"各組 1 件だけ残しました → {csv_path}")
+        if label_conflicts:
+            print(f"  [要確認] うち {label_conflicts} 組は良性/迷惑のラベルが食い違っています"
+                  f"（CSV の malicious_label 列）。残したメールのラベルを確認してください")
 
 
 if __name__ == "__main__":

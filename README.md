@@ -113,7 +113,11 @@ python merge_exports.py db/exports -o db/merged.db
 - どのファイルの何番が何番になったかを `merge_id_map`、取り込んだファイルと提供者（統合先の `worker_id`）を `merge_sources` に記録する。
 - 同じ作業者のファイルが複数あると警告する（古いエクスポートの消し忘れ対策）。統合後のDBで見つけたメールは、提供者が自分の元DBで `original_mail_id` を引けば件名・本文を確認できる。
 - 件名・本文が残っているDB（エクスポートしていないDB）は受け付けない。
-- `mail_fingerprints` が一致するメールを `<出力名>_duplicates.csv` に書き出す（削除はしない）。
+- `mail_fingerprints`（件名＋本文のハッシュ）が一致するメールは、1件だけ残して削除する。残すのは、確認済み（`未確認` 以外）のレビューが多い → `processed_mails` が多い → 先に統合された、の順で1件。
+  - 削除したメールの `processed_mails`・`ml_features`・`reviews` は CASCADE で一緒に消える。`source_llm_configs.base_mail_id` と `augmentation_results.augmented_mail_id` は残したメールに付け替える。
+  - 削除したメールは `merge_removed_duplicates` に記録し、`merge_id_map` の元の番号は残したメールに対応付ける。
+  - 残した／削除したメールの一覧を `<出力名>_duplicates.csv` に書き出す。良性/迷惑のラベルが食い違う組があれば警告する。
+  - 削除せずに全部残すときは `--keep-duplicates`。
 - 毎回まっさらな出力を作り直す。途中でエラーになったら出力は作らない。作り直すときは `--force`。
 - `ml_features.cnn_image_dir` は各自のPCのパスのまま入る。
 
