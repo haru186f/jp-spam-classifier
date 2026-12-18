@@ -6,6 +6,8 @@
 /db/*
 !/db/.gitkeep
 /thesis/*
+/db/exports/*
+!/db/exports/.gitkeep
 
 # メールの生ファイル
 *.eml
