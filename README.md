@@ -95,7 +95,7 @@ python export_without_text.py db/mails.db
 ```
 
 - `workers` の一覧から自分の作業者IDを選ぶ（`mail_fetcher.py` と同じ一覧）。`--worker-id 6` で指定すれば選択を省ける。
-- `export_<作業者ID>_<作業者名>.db`（例: `export_6_大川晴矢.db`）ができる（`-o` で出力先を指定できる）。元のDBは変更しない。
+- `export_<作業者ID>_<作業者名>.db` ができる（`-o` で出力先を指定できる）。元のDBは変更しない。
 - `mails.subject` は SHA-256 のハッシュ値（16進64文字）にする。正規化はせず、件名をそのままハッシュ化する。件名が NULL のメールは NULL のまま。
 - `mails.body` は `''`（NOT NULL制約のため空文字）にする。
 - `VACUUM INTO` で書き出すので、元の件名・本文がファイルの空き領域に残らない。
