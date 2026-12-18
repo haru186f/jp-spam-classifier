@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-共有用エクスポート: mails.subject / mails.body を消した DB のコピーを作る。
+共有用エクスポート: mails.subject を SHA-256 のハッシュ値に置き換え、mails.body を消した DB のコピーを作る。
 
   python export_without_text.py db/mails.db
   -> 作業者一覧（workers テーブル）から自分の ID を選ぶ
@@ -9,7 +9,9 @@
   ID を指定して選択を省く: --worker-id 6
 
 ・元の DB は一切変更しない（バックアップ API で一時コピーを作ってから加工）
-・subject は NULL、body は ''（NOT NULL 制約のため空文字）にする
+・subject は SHA-256 のハッシュ値（16 進 64 文字）にする。NULL は NULL のまま
+  → 統合先でも UNIQUE(subject, from_address) が元と同じ基準で効く
+・body は ''（NOT NULL 制約のため空文字）にする
 ・VACUUM INTO で書き出すので、削除した本文が空きページに残らない
 ・提供者（作業者 ID・作業者名）・件数などを export_meta テーブルに記録する
   （エクスポートファイルにだけ作る表。統合先には作られない）
@@ -17,6 +19,7 @@ Python 3.8 以上・標準ライブラリのみ。
 """
 import argparse
 import datetime
+import hashlib
 import json
 import os
 import sqlite3
@@ -37,6 +40,20 @@ WATCH_COLUMNS = [
 def die(msg):
     print(f"[エラー] {msg}", file=sys.stderr)
     sys.exit(1)
+
+
+def hash_subject(subject):
+    """件名を正規化せずそのまま SHA-256 にする（UNIQUE(subject, from_address) と同じ基準にするため）。"""
+    if subject is None:
+        return None
+    if isinstance(subject, bytes):
+        return hashlib.sha256(subject).hexdigest()
+    return hashlib.sha256(str(subject).encode("utf-8")).hexdigest()
+
+
+HASHED_CHECK_SQL = (
+    "SELECT COUNT(*) FROM mails WHERE body <> '' OR "
+    "(subject IS NOT NULL AND (length(subject) <> 64 OR subject GLOB '*[^0-9a-f]*'))")
 
 
 def table_names(con):
@@ -87,7 +104,7 @@ def remove_quietly(path):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="mails の件名(subject)と本文(body)を除いた共有用 DB を作成します。")
+        description="mails の件名(subject)をハッシュ値に置き換え、本文(body)を消した共有用 DB を作成します。")
     ap.add_argument("src", help="自分の DB ファイル")
     ap.add_argument("-o", "--output", help="出力ファイル（省略時: export_<作業者ID>_<作業者名>.db）")
     ap.add_argument("--worker-id", type=int, help="自分の作業者ID（省略時は一覧から選ぶ）")
@@ -138,13 +155,16 @@ def main():
         t.execute("PRAGMA secure_delete = ON")
         t.execute("PRAGMA foreign_keys = OFF")  # 加工中に CASCADE 等が走らないように
 
-        # 2) 件名・本文を消す
-        t.execute("UPDATE mails SET subject = NULL, body = ''")
+        # 2) 件名をハッシュ値に置き換え、本文を消す
+        rows = t.execute("SELECT mail_id, subject FROM mails").fetchall()
+        t.executemany("UPDATE mails SET subject = ?, body = '' WHERE mail_id = ?",
+                      [(hash_subject(sub), mid) for mid, sub in rows])
 
         # 3) メタ情報
         counts = {tb: t.execute(f'SELECT COUNT(*) FROM "{tb}"').fetchone()[0]
                   for tb in sorted(table_names(t))}
         meta = {
+            "subject": "sha256",
             "worker_id": str(worker_id),
             "worker_name": worker_name,
             "label": worker_name,
@@ -175,8 +195,7 @@ def main():
     # 5) 検証
     v = sqlite3.connect(out)
     v.execute("PRAGMA journal_mode = DELETE")  # 1 ファイルで完結させる（Drive 同期向け）
-    left = v.execute(
-        "SELECT COUNT(*) FROM mails WHERE subject IS NOT NULL OR body <> ''").fetchone()[0]
+    left = v.execute(HASHED_CHECK_SQL).fetchone()[0]
     ok = v.execute("PRAGMA integrity_check").fetchone()[0]
     v.close()
     if left != 0 or ok != "ok":

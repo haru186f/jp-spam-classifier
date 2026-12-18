@@ -11,7 +11,13 @@
 ・マスタ（workers, companies, mail_sources など）は名前で突き合わせて 1 つにまとめる
   固定 ID のマスタは、名前が同じなら既存 ID を使い、無ければ元の ID のまま追加する
 ・統合先のテーブル・列・制約・インデックスは元の DB と同じ（統合用のテーブルは追加しない）
-・件名・本文が残っている DB（未エクスポート）は受け付けない
+・件名がハッシュ値になっていない DB・本文が残っている DB（未エクスポート）は受け付けない
+・mails の UNIQUE(subject, from_address)（件名はハッシュ値）に引っかかるメールは重複として 1 件だけ残す
+  残すのは ① 確認済み（reviews.review_status が ok / ng / 保留）の方
+          ② 同じなら mails.extracted_at が古い方
+          ③ それも同じなら先に統合された方
+  残さなかった方の processed_mails・ml_features・reviews は取り込まない（置き換えた場合は削除する）
+  両方確認済みで確認状況が違うときは画面に警告を出す
 ・統合は毎回まっさらな出力を作り直す方式。途中で失敗したら出力は作られない
 Python 3.8 以上・標準ライブラリのみ。
 """
@@ -195,17 +201,109 @@ def merge_mailboxes(out, src, idmap, label, use_cols):
         insert(out, "source_mailboxes", row)
 
 
-def merge_data(out, src, table, pk, fks, idmap, label, use_cols):
+HASHED_CHECK_SQL = """
+    SELECT COUNT(*) FROM mails
+    WHERE body <> '' OR (subject IS NOT NULL AND (length(subject) <> 64 OR subject GLOB '*[^0-9a-f]*'))"""
+
+# そのメール（または、その加工済みメール）に付いた確認済みレビューの確認状況
+REVIEW_STATUS_SQL = """
+    SELECT DISTINCT review_status FROM reviews
+    WHERE review_status IN ('ok', 'ng', '保留')
+      AND (mail_id = :m
+           OR processed_id IN (SELECT processed_id FROM processed_mails WHERE mail_id = :m))"""
+
+
+class Dedup:
+    """重複したメールの扱いを記録する（ファイルごとに skip_* を作り直す）"""
+
+    def __init__(self):
+        self.provider = {}        # 統合先 mail_id -> 提供者名
+        self.skip_mails = set()   # 取り込まなかったメールの元 mail_id
+        self.skip_processed = set()
+        self.kept = 0             # 既存のメールを残した件数
+        self.replaced = 0         # こちらのメールに置き換えた件数
+        self.aug_skipped = 0
+
+    def reset(self):
+        self.skip_mails, self.skip_processed = set(), set()
+        self.kept = self.replaced = self.aug_skipped = 0
+
+
+def statuses(con, mail_id):
+    return {r[0] for r in con.execute(REVIEW_STATUS_SQL, {"m": mail_id})}
+
+
+def rank(st, extracted_at):
+    """小さいほど優先: ① 確認済み ② 抽出日時が古い"""
+    return (0 if st else 1, extracted_at if extracted_at else "9999")
+
+
+def merge_mails(out, src, fks, idmap, label, use_cols, dd):
+    count = 0
+    for row in src_rows(src, "mails", use_cols, "mail_id"):
+        old = row.pop("mail_id")
+        map_fks(row, fks, idmap, "mails", label)
+        hit = None
+        if row.get("subject") is not None and row.get("from_address") is not None:
+            hit = out.execute("SELECT mail_id, extracted_at FROM mails WHERE subject = ? AND from_address = ?",
+                              (row["subject"], row["from_address"])).fetchone()
+        if hit is None:
+            new = insert(out, "mails", row)
+            idmap["mails"][old] = new
+            dd.provider[new] = label
+            count += 1
+            continue
+
+        ex_id, ex_at = hit
+        new_st, ex_st = statuses(src, old), statuses(out, ex_id)
+        ex_label = dd.provider.get(ex_id, "?")
+        replace = rank(new_st, row.get("extracted_at")) < rank(ex_st, ex_at)  # 同点なら先に統合された方
+        if new_st and ex_st and new_st != ex_st:
+            winner = label if replace else ex_label
+            print(f"  [要確認] 同じメール（統合後 mail_id={ex_id}）で確認状況が異なります: "
+                 f"{ex_label}={'/'.join(sorted(ex_st))}、{label}={'/'.join(sorted(new_st))}"
+                 f"（{winner} の方を残しました）")
+        idmap["mails"][old] = ex_id
+        if replace:
+            # 既存メールの mail_id はそのまま使い、中身と付随データをこちらのものに入れ替える
+            out.execute("DELETE FROM reviews WHERE mail_id = ?", (ex_id,))
+            out.execute("DELETE FROM processed_mails WHERE mail_id = ?", (ex_id,))  # ml_features・reviews は CASCADE
+            cols = list(row.keys())
+            out.execute(f"UPDATE mails SET {', '.join(q(c) + ' = ?' for c in cols)} WHERE mail_id = ?",
+                        [row[c] for c in cols] + [ex_id])
+            dd.provider[ex_id] = label
+            dd.replaced += 1
+        else:
+            dd.skip_mails.add(old)
+            dd.kept += 1
+    return count
+
+
+def merge_data(out, src, table, pk, fks, idmap, label, use_cols, dd):
     count = 0
     parents = []
     for row in src_rows(src, table, use_cols, pk):
         old = row.pop(pk)
+        # 重複で取り込まなかったメールの付随データは取り込まない
+        if table == "processed_mails" and row.get("mail_id") in dd.skip_mails:
+            dd.skip_processed.add(old)
+            continue
+        if table == "ml_features" and row.get("processed_id") in dd.skip_processed:
+            continue
+        if table == "reviews" and (row.get("mail_id") in dd.skip_mails
+                                   or row.get("processed_id") in dd.skip_processed):
+            continue
         skip = ()
         if table == "processed_mails":
             skip = ("parent_processed_id",)
             old_parent = row.get("parent_processed_id")
             row["parent_processed_id"] = None
         map_fks(row, fks, idmap, table, label, skip=skip)
+        if table == "augmentation_results" and out.execute(
+                "SELECT 1 FROM augmentation_results WHERE augmented_mail_id = ?",
+                (row["augmented_mail_id"],)).fetchone():
+            dd.aug_skipped += 1  # 生成メールが重複して既存のものにまとめられた
+            continue
         new = insert(out, table, row)
         idmap[table][old] = new
         count += 1
@@ -265,6 +363,8 @@ def main():
         seen_hash = {}
         providers = {}
         summary = []
+        dd = Dedup()
+        total_kept = total_replaced = 0
 
         for path in files:
             name = os.path.basename(path)
@@ -273,11 +373,10 @@ def main():
             tables = table_names(src)
             if "mails" not in tables:
                 raise MergeError(f"{name}: mails テーブルがありません")
-            left = src.execute(
-                "SELECT COUNT(*) FROM mails WHERE subject IS NOT NULL OR body <> ''").fetchone()[0]
+            left = src.execute(HASHED_CHECK_SQL).fetchone()[0]
             if left:
-                raise MergeError(f"{name}: 件名・本文が残っているメールが {left} 件あります。"
-                                 f"先に export_without_text.py でエクスポートしてください")
+                raise MergeError(f"{name}: 件名がハッシュ値になっていない、または本文が残っているメールが "
+                                 f"{left} 件あります。最新の export_without_text.py でエクスポートしてください")
             digest = sha256_file(path)
             if digest in seen_hash:
                 warn(f"{seen_hash[digest]} と同一ファイルのためスキップします")
@@ -286,6 +385,9 @@ def main():
             seen_hash[digest] = name
             meta = dict(src.execute("SELECT key, value FROM export_meta")) if "export_meta" in tables else {}
             label = meta.get("worker_name") or meta.get("label") or os.path.splitext(name)[0]
+            if meta.get("subject") != "sha256":
+                raise MergeError(f"{name}: 件名をハッシュ値にしていない古い形式のエクスポートです。"
+                                 f"git pull してから export_without_text.py でエクスポートし直してください")
             if "worker_name" not in meta:
                 warn("提供者（作業者）の情報がありません。最新の export_without_text.py で作り直してください")
 
@@ -318,10 +420,15 @@ def main():
                 merge_mailboxes(out, src, idmap, label, use_cols("source_mailboxes"))
 
             counts = {}
+            dd.reset()
             for table, pk, fks in DATA:
                 cols = use_cols(table)
-                counts[table] = 0 if cols is None else merge_data(
-                    out, src, table, pk, fks, idmap, label, cols)
+                if cols is None:
+                    counts[table] = 0
+                elif table == "mails":
+                    counts[table] = merge_mails(out, src, fks, idmap, label, cols, dd)
+                else:
+                    counts[table] = merge_data(out, src, table, pk, fks, idmap, label, cols, dd)
 
             if "worker_name" in meta:
                 if label in providers:
@@ -334,6 +441,13 @@ def main():
             print(f"  提供者: {label}")
             print(f"  メール {counts['mails']} 件 / 加工済み {counts['processed_mails']} 件 / "
                   f"確認履歴 {counts['reviews']} 件 を追加")
+            if dd.kept or dd.replaced:
+                print(f"  重複 {dd.kept + dd.replaced} 件: 統合済みのメールを残した {dd.kept} 件 / "
+                      f"このファイルのメールに置き換えた {dd.replaced} 件")
+            if dd.aug_skipped:
+                print(f"  水増しの対応（augmentation_results）{dd.aug_skipped} 件は、生成メールが重複したため取り込みませんでした")
+            total_kept += dd.kept
+            total_replaced += dd.replaced
 
         if later is None:
             raise MergeError("統合できる DB がありませんでした")
@@ -365,6 +479,8 @@ def main():
 
     print(f"\n統合しました: {output}")
     print(f"  {len(summary)} ファイル / メール合計 {remaining} 件")
+    if total_kept or total_replaced:
+        print(f"  重複で 1 件にまとめたメール: {total_kept + total_replaced} 件")
 
 
 if __name__ == "__main__":

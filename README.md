@@ -86,7 +86,7 @@ python spam_fetcher.py https://meiwakumail.jp/mail/83950/
  
 ## DBの共有と統合
 
-`mails` の件名・本文は個人情報を含むので、各自のDBはそのまま共有しない。各自が件名・本文を消したコピーを作り、それをDriveに集めて統合する。どちらも標準ライブラリだけで動く。
+`mails` の件名・本文は個人情報を含むので、各自のDBはそのまま共有しない。各自が件名をハッシュ値に置き換え、本文を消したコピーを作り、それをDriveに集めて統合する。どちらも標準ライブラリだけで動く。
 
 **各自: エクスポート**
 
@@ -96,7 +96,10 @@ python export_without_text.py db/mails.db
 
 - `workers` の一覧から自分の作業者IDを選ぶ（`mail_fetcher.py` と同じ一覧）。`--worker-id 6` で指定すれば選択を省ける。
 - `export_<作業者ID>_<作業者名>.db`（例: `export_6_大川晴矢.db`）ができる（`-o` で出力先を指定できる）。元のDBは変更しない。
-- `mails.subject` は NULL、`mails.body` は `''`（NOT NULL制約のため空文字）にする。`VACUUM INTO` で書き出すので、消した本文がファイルの空き領域に残らない。
+- `mails.subject` は SHA-256 のハッシュ値（16進64文字）にする。正規化はせず、件名をそのままハッシュ化する。件名が NULL のメールは NULL のまま。
+- `mails.body` は `''`（NOT NULL制約のため空文字）にする。
+- `VACUUM INTO` で書き出すので、元の件名・本文がファイルの空き領域に残らない。
+- 件名のハッシュ値から件名は復元できない。ただし鍵を使わない SHA-256 なので、件名の候補を思いついた人は、ハッシュ化して比べれば当たりかどうか確かめられる。
 - 提供者（作業者ID・作業者名）・元ファイル名・件数を `export_meta` に記録する。このテーブルはエクスポートファイルにだけ作り、統合先には作らない。
 - `processed_mails` の加工後テキスト、`reviews.comment`、`source_llm_configs.prompt_template`、`source_mailboxes.email_address` はそのまま残る。
 
@@ -110,10 +113,15 @@ python merge_exports.py db/exports -o db/merged.db
 - 統合先のテーブル・列・制約・インデックスは元のDBと同じ（1つ目のファイルの定義をそのまま使う）。統合用のテーブルやファイルは追加しない。
 - `mail_id`・`processed_id` など連番のIDは統合先で振り直し、外部キーと `parent_processed_id` を付け替える。
 - マスタ（`workers`・`companies`・`mail_sources` など）は名前で突き合わせる。名前が同じなら既存のIDを使い、無ければ元のIDのまま追加する（使用済みなら新しいIDにして警告）。
-- 件名・本文が残っているDB（エクスポートしていないDB）は受け付けない。
+- 件名がハッシュ値になっていないDB・本文が残っているDB（エクスポートしていないDB、古い形式のエクスポート）は受け付けない。
 - 同じファイルが2つあれば片方をスキップし、同じ作業者のファイルが複数あれば警告する（古いエクスポートの消し忘れ対策）。
 - 毎回まっさらな出力を作り直す。途中でエラーになったら出力は作らない。作り直すときは `--force`。
-- 重複の排除はしない。各自のDB内の重複は取得時に `UNIQUE(subject, from_address)` で防がれている。統合先では件名が NULL のため、この制約は効かない。
+- `mails` の `UNIQUE(subject, from_address)`（件名はハッシュ値）が統合先でも元と同じ基準で効く。別々のファイルで件名と送信元アドレスが同じメールは重複として1件だけ残す。件名か送信元アドレスが NULL のメールは重複とみなさない。
+  - 残すのは ① 確認済み（`reviews.review_status` が `ok`・`ng`・`保留`。そのメール、またはその `processed_mails` に付いたレビュー）の方 → ② 同じなら `mails.extracted_at` が古い方 → ③ それも同じなら先に統合された方。
+  - 残さなかった方の `processed_mails`・`ml_features`・`reviews` は取り込まない。後から来た方を残すときは、既にある `mail_id` を使ったまま中身を入れ替え、元の付随データを削除する。
+  - `source_llm_configs.base_mail_id` は残したメールに付け替える。生成メールが重複して既存のものにまとめられたときは、その `augmentation_results` の行は取り込まない（`augmented_mail_id` の UNIQUE 制約のため）。
+  - 両方確認済みで確認状況が違うときは、画面に `[要確認]` を出す。
+- 同じ人の古いエクスポートが混ざっても、上の規則で重複として1件にまとめられる。
 - `ml_features.cnn_image_dir` は各自のPCのパスのまま入る。
 
 ## 動作の決まりごと
