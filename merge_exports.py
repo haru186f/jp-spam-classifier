@@ -4,13 +4,19 @@
 エクスポート済み DB（export_without_text.py で作ったもの）を 1 つに統合する。
 
   python merge_exports.py Drive上のフォルダ -o merged.db
-  python merge_exports.py 共有したDB1.db 共有したDB2.db -o merged.db
+  python merge_exports.py export_6_大川晴矢.db export_2_近藤梓.db -o merged.db
+  python merge_exports.py Drive上のフォルダ -o merged.db --random "*大川*.db" --not-random "*近藤*.db"
+
+・統合先の mails に is_random 列（ランダムに取得したメール=1、それ以外=0）を追加する
+  入力 DB ごとにランダムに取得したものかを統合の前に尋ねる（--random / --not-random で指定したものは尋ねない）
+  重複で 1 件にまとめたメールは、残した方の値になる（値が違えば画面に出す）
 
 ・mail_id / processed_id などの連番は衝突するので、統合先で振り直す
   （外部キー・processed_mails の親子関係もすべて付け替える）
 ・マスタ（workers, companies, mail_sources など）は名前で突き合わせて 1 つにまとめる
   固定 ID のマスタは、名前が同じなら既存 ID を使い、無ければ元の ID のまま追加する
 ・統合先のテーブル・列・制約・インデックスは元の DB と同じ（統合用のテーブルは追加しない）
+  ただし mails の is_random 列だけは統合先で追加する
 ・件名がハッシュ値になっていない DB・本文が残っている DB（未エクスポート）は受け付けない
 ・mails の UNIQUE(subject, from_address)（件名はハッシュ値）に引っかかるメールは重複として 1 件だけ残す
   残すのは ① 確認済み（reviews.review_status が ok / ng / 保留）の方
@@ -73,6 +79,11 @@ DATA = [
 SPECIAL = {"ginza_labels", "source_mailboxes"}
 EXPORT_ONLY = {"export_meta", "mail_fingerprints"}  # エクスポートファイルにだけある表（統合先には作らない）
 KNOWN = {t for t, *_ in MASTERS} | {t for t, *_ in DATA} | SPECIAL | EXPORT_ONLY
+
+# 統合先の mails にだけ追加する列: ランダムに取得したメール=1、それ以外=0
+RANDOM_COL = "is_random"
+ADD_RANDOM_COL_SQL = (f"ALTER TABLE mails ADD COLUMN {RANDOM_COL} INTEGER NOT NULL DEFAULT 0 "
+                      f"CHECK ({RANDOM_COL} IN (0, 1))")  # ランダムに取得したメール=1，それ以外=0
 
 
 class MergeError(Exception):
@@ -223,10 +234,11 @@ class Dedup:
         self.kept = 0             # 既存のメールを残した件数
         self.replaced = 0         # こちらのメールに置き換えた件数
         self.aug_skipped = 0
+        self.random_diff = 0      # 重複したメールで is_random が異なった件数
 
     def reset(self):
         self.skip_mails, self.skip_processed = set(), set()
-        self.kept = self.replaced = self.aug_skipped = 0
+        self.kept = self.replaced = self.aug_skipped = self.random_diff = 0
 
 
 def statuses(con, mail_id):
@@ -238,14 +250,16 @@ def rank(st, extracted_at):
     return (0 if st else 1, extracted_at if extracted_at else "9999")
 
 
-def merge_mails(out, src, fks, idmap, label, use_cols, dd):
+def merge_mails(out, src, fks, idmap, label, use_cols, dd, is_random):
     count = 0
     for row in src_rows(src, "mails", use_cols, "mail_id"):
         old = row.pop("mail_id")
         map_fks(row, fks, idmap, "mails", label)
+        row[RANDOM_COL] = is_random
         hit = None
         if row.get("subject") is not None and row.get("from_address") is not None:
-            hit = out.execute("SELECT mail_id, extracted_at FROM mails WHERE subject = ? AND from_address = ?",
+            hit = out.execute(f"SELECT mail_id, extracted_at, {RANDOM_COL} FROM mails "
+                              f"WHERE subject = ? AND from_address = ?",
                               (row["subject"], row["from_address"])).fetchone()
         if hit is None:
             new = insert(out, "mails", row)
@@ -254,7 +268,9 @@ def merge_mails(out, src, fks, idmap, label, use_cols, dd):
             count += 1
             continue
 
-        ex_id, ex_at = hit
+        ex_id, ex_at, ex_random = hit
+        if ex_random != is_random:
+            dd.random_diff += 1
         new_st, ex_st = statuses(src, old), statuses(out, ex_id)
         ex_label = dd.provider.get(ex_id, "?")
         replace = rank(new_st, row.get("extracted_at")) < rank(ex_st, ex_at)  # 同点なら先に統合された方
@@ -317,6 +333,54 @@ def merge_data(out, src, table, pk, fks, idmap, label, use_cols, dd):
     return count
 
 
+def yes_no(prompt):
+    while True:
+        try:
+            ans = input(prompt).strip().lower()
+        except EOFError:
+            raise MergeError("ランダムに取得したかの入力が途中で終わりました")
+        if ans in ("y", "yes", "はい", "1"):
+            return 1
+        if ans in ("n", "no", "いいえ", "0"):
+            return 0
+        print("  y（ランダム）か n（ランダムでない）で答えてください")
+
+
+def ask_random(files, output, random_args, not_random_args):
+    """入力 DB ごとに、ランダムに取得したものか（1/0）を決める"""
+    random_set = set(expand_inputs(random_args, output))
+    not_random_set = set(expand_inputs(not_random_args, output))
+    both = random_set & not_random_set
+    if both:
+        raise MergeError("--random と --not-random の両方に指定されています: "
+                         + ", ".join(os.path.basename(f) for f in sorted(both)))
+    unknown = (random_set | not_random_set) - set(files)
+    if unknown:
+        raise MergeError("--random / --not-random に、統合する DB に含まれないファイルがあります: "
+                         + ", ".join(sorted(unknown)))
+    flags = {}
+    todo = []
+    for f in files:
+        if f in random_set:
+            flags[f] = 1
+        elif f in not_random_set:
+            flags[f] = 0
+        else:
+            todo.append(f)
+    if todo:
+        if not sys.stdin.isatty():
+            raise MergeError("ランダムに取得したかが決まっていない DB があります（--random / --not-random で指定してください）: "
+                             + ", ".join(os.path.basename(f) for f in todo))
+        print("各 DB のメールをランダムに取得したか答えてください（y: ランダム / n: ランダムでない）")
+        for f in todo:
+            flags[f] = yes_no(f"  {os.path.basename(f)} はランダムに取得したものですか？ [y/n]: ")
+    print("\n統合する DB:")
+    for f in files:
+        print(f"  {'ランダム    ' if flags[f] else 'ランダムでない'}  {os.path.basename(f)}")
+    print()
+    return flags
+
+
 def create_output(out, first):
     objs = first.execute(
         "SELECT type, name, sql FROM sqlite_master "
@@ -338,6 +402,10 @@ def main():
     ap.add_argument("inputs", nargs="+", help="エクスポート済み DB ファイル、またはそれらが入ったフォルダ")
     ap.add_argument("-o", "--output", required=True, help="統合先 DB ファイル")
     ap.add_argument("--force", action="store_true", help="統合先が既にあれば作り直す")
+    ap.add_argument("--random", action="append", default=[], metavar="DB",
+                    help="ランダムに取得した DB（ファイル・フォルダ・ワイルドカード。何度でも指定可）")
+    ap.add_argument("--not-random", action="append", default=[], metavar="DB",
+                    help="ランダムに取得していない DB（同上）")
     args = ap.parse_args()
 
     output = os.path.abspath(args.output)
@@ -347,6 +415,11 @@ def main():
     files = expand_inputs(args.inputs, output)
     if not files:
         print("[エラー] 入力 DB が見つかりません", file=sys.stderr)
+        sys.exit(1)
+    try:
+        random_flags = ask_random(files, output, args.random, args.not_random)
+    except MergeError as e:
+        print(f"[エラー] {e}", file=sys.stderr)
         sys.exit(1)
 
     out_dir = os.path.dirname(output)
@@ -393,7 +466,11 @@ def main():
 
             if later is None:
                 later = create_output(out, src)
-                base_sig = {t: col_signature(out, t) for t in table_names(out)}
+                base_sig = {t: col_signature(out, t) for t in table_names(out)}  # is_random を足す前の定義
+                if RANDOM_COL in columns(out, "mails"):
+                    raise MergeError(f"{name}: mails に既に {RANDOM_COL} 列があります。"
+                                     f"統合済みの DB は入力にできません")
+                out.execute(ADD_RANDOM_COL_SQL)
 
             extra = tables - KNOWN
             if extra:
@@ -426,7 +503,8 @@ def main():
                 if cols is None:
                     counts[table] = 0
                 elif table == "mails":
-                    counts[table] = merge_mails(out, src, fks, idmap, label, cols, dd)
+                    cols = [c for c in cols if c != RANDOM_COL]
+                    counts[table] = merge_mails(out, src, fks, idmap, label, cols, dd, random_flags[path])
                 else:
                     counts[table] = merge_data(out, src, table, pk, fks, idmap, label, cols, dd)
 
@@ -439,11 +517,15 @@ def main():
             src.close()
             summary.append((label, name, counts))
             print(f"  提供者: {label}")
+            print(f"  ランダムに取得: {'はい' if random_flags[path] else 'いいえ'}")
             print(f"  メール {counts['mails']} 件 / 加工済み {counts['processed_mails']} 件 / "
                   f"確認履歴 {counts['reviews']} 件 を追加")
             if dd.kept or dd.replaced:
                 print(f"  重複 {dd.kept + dd.replaced} 件: 統合済みのメールを残した {dd.kept} 件 / "
                       f"このファイルのメールに置き換えた {dd.replaced} 件")
+            if dd.random_diff:
+                print(f"  [要確認] 重複したメールのうち {dd.random_diff} 件は、ランダムに取得したかが統合済みのメールと異なります"
+                      f"（残した方の値を採用）")
             if dd.aug_skipped:
                 print(f"  水増しの対応（augmentation_results）{dd.aug_skipped} 件は、生成メールが重複したため取り込みませんでした")
             total_kept += dd.kept
@@ -463,6 +545,7 @@ def main():
             raise MergeError(f"integrity_check: {ok}")
 
         remaining = out.execute("SELECT COUNT(*) FROM mails").fetchone()[0]
+        n_random = out.execute(f"SELECT COUNT(*) FROM mails WHERE {RANDOM_COL} = 1").fetchone()[0]
         out.execute("PRAGMA journal_mode = DELETE")
         out.close()
         os.replace(tmp, output)
@@ -478,7 +561,8 @@ def main():
         sys.exit(1)
 
     print(f"\n統合しました: {output}")
-    print(f"  {len(summary)} ファイル / メール合計 {remaining} 件")
+    print(f"  {len(summary)} ファイル / メール合計 {remaining} 件"
+          f"（ランダムに取得 {n_random} 件 / それ以外 {remaining - n_random} 件）")
     if total_kept or total_replaced:
         print(f"  重複で 1 件にまとめたメール: {total_kept + total_replaced} 件")
 
