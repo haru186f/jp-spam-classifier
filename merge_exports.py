@@ -4,7 +4,7 @@
 エクスポート済み DB（export_without_text.py で作ったもの）を 1 つに統合する。
 
   python merge_exports.py Drive上のフォルダ -o merged.db
-  python merge_exports.py export_大川.db export_近藤.db -o merged.db
+  python merge_exports.py export_6_大川晴矢.db export_2_近藤梓.db -o merged.db
 
 ・mail_id / processed_id などの連番は衝突するので、統合先で振り直す
   （外部キー・processed_mails の親子関係もすべて付け替える）
@@ -243,7 +243,8 @@ def create_output(out, first):
         fingerprint  TEXT    NOT NULL)""")
     out.execute("""CREATE TABLE merge_sources (
         source_no    INTEGER PRIMARY KEY,
-        label        TEXT,
+        worker_id    INTEGER REFERENCES workers (worker_id),  -- 提供者（統合先の作業者ID）
+        label        TEXT,                                   -- 提供者の作業者名
         file_name    TEXT,
         file_sha256  TEXT UNIQUE,
         merged_at    TEXT,
@@ -287,6 +288,7 @@ def main():
         later = None
         base_sig = None
         seen_hash = {}
+        providers = {}
         summary = []
 
         for path in files:
@@ -308,7 +310,9 @@ def main():
                 continue
             seen_hash[digest] = name
             meta = dict(src.execute("SELECT key, value FROM export_meta")) if "export_meta" in tables else {}
-            label = meta.get("label") or os.path.splitext(name)[0]
+            label = meta.get("worker_name") or meta.get("label") or os.path.splitext(name)[0]
+            if "worker_name" not in meta:
+                warn("提供者（作業者）の情報がありません。最新の export_without_text.py で作り直してください")
 
             if later is None:
                 later = create_output(out, src)
@@ -359,11 +363,21 @@ def main():
             else:
                 warn("mail_fingerprints が無いため、このファイルのメールは重複検出の対象外です")
 
-            out.execute("UPDATE merge_sources SET row_counts = ? WHERE source_no = ?",
-                        (json.dumps(counts, ensure_ascii=False), source_no))
+            provider_id = None
+            if "worker_name" in meta:
+                hit = out.execute("SELECT worker_id FROM workers WHERE worker_name = ?",
+                                  (meta["worker_name"],)).fetchone()
+                provider_id = hit[0] if hit else None
+                if provider_id in providers:
+                    warn(f"作業者「{label}」のファイルが複数あります（{providers[provider_id]} と {name}）。"
+                         f"古いファイルが残っていないか確認してください")
+                providers.setdefault(provider_id, name)
+            out.execute("UPDATE merge_sources SET row_counts = ?, worker_id = ? WHERE source_no = ?",
+                        (json.dumps(counts, ensure_ascii=False), provider_id, source_no))
             out.execute("COMMIT")
             src.close()
             summary.append((label, name, counts))
+            print(f"  提供者: {label}")
             print(f"  メール {counts['mails']} 件 / 加工済み {counts['processed_mails']} 件 / "
                   f"確認履歴 {counts['reviews']} 件 を追加")
 

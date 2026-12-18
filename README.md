@@ -91,13 +91,14 @@ python spam_fetcher.py https://meiwakumail.jp/mail/83950/
 **各自: エクスポート**
 
 ```
-python export_without_text.py db/mails.db --label 大川
+python export_without_text.py db/mails.db
 ```
 
-- `export_大川.db` ができる（`-o` で出力先を指定できる）。元のDBは変更しない。
+- `workers` の一覧から自分の作業者IDを選ぶ（`mail_fetcher.py` と同じ一覧）。`--worker-id 6` で指定すれば選択を省ける。
+- `export_<作業者ID>_<作業者名>.db`（例: `export_6_大川晴矢.db`）ができる（`-o` で出力先を指定できる）。元のDBは変更しない。
 - `mails.subject` は NULL、`mails.body` は `''`（NOT NULL制約のため空文字）にする。`VACUUM INTO` で書き出すので、消した本文がファイルの空き領域に残らない。
 - 完全重複の検出用に、件名＋本文のSHA-256だけを `mail_fingerprints` に残す（本文は復元できない）。不要なら `--no-fingerprint`。
-- 提供者名・元ファイル名・件数を `export_meta` に記録する。
+- 提供者（作業者ID・作業者名）・元ファイル名・件数を `export_meta` に記録する。
 - `processed_mails` の加工後テキスト、`reviews.comment`、`source_llm_configs.prompt_template`、`source_mailboxes.email_address` はそのまま残る。
 
 **まとめ役: 統合**
@@ -109,7 +110,8 @@ python merge_exports.py db/exports -o db/merged.db
 - フォルダを指定すると中の `*.db` をすべて読む。ファイルを並べて指定してもよい。
 - `mail_id`・`processed_id` など連番のIDは統合先で振り直し、外部キーと `parent_processed_id` を付け替える。
 - マスタ（`workers`・`companies`・`mail_sources` など）は名前で突き合わせる。名前が同じなら既存のIDを使い、無ければ元のIDのまま追加する（使用済みなら新しいIDにして警告）。
-- どのファイルの何番が何番になったかを `merge_id_map`、取り込んだファイルを `merge_sources` に記録する。統合後のDBで見つけたメールは、提供者が自分の元DBで `original_mail_id` を引けば件名・本文を確認できる。
+- どのファイルの何番が何番になったかを `merge_id_map`、取り込んだファイルと提供者（統合先の `worker_id`）を `merge_sources` に記録する。
+- 同じ作業者のファイルが複数あると警告する（古いエクスポートの消し忘れ対策）。統合後のDBで見つけたメールは、提供者が自分の元DBで `original_mail_id` を引けば件名・本文を確認できる。
 - 件名・本文が残っているDB（エクスポートしていないDB）は受け付けない。
 - `mail_fingerprints` が一致するメールを `<出力名>_duplicates.csv` に書き出す（削除はしない）。
 - 毎回まっさらな出力を作り直す。途中でエラーになったら出力は作らない。作り直すときは `--force`。
