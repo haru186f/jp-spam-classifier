@@ -4,7 +4,7 @@
 エクスポート済み DB（export_without_text.py で作ったもの）を 1 つに統合する。
 
   python merge_exports.py Drive上のフォルダ -o merged.db
-  python merge_exports.py export_6_大川晴矢.db export_2_近藤梓.db -o merged.db
+  python merge_exports.py 共有したDB1.db 共有したDB2.db -o merged.db
 
 ・mail_id / processed_id などの連番は衝突するので、統合先で振り直す
   （外部キー・processed_mails の親子関係もすべて付け替える）

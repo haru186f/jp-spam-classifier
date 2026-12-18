@@ -21,13 +21,13 @@
 分類と違って先頭だけでなく、件名・本文の全体を処理する（残った個人情報が processed_mails に入るのを防ぐため）。
 GiNZAには PII_CHUNK_CHARS 文字ごとに区切って渡す。
 """
+
 import re
 import unicodedata
 from typing import Callable, NamedTuple
 
 import config
 import ginza_nlp
-
 
 # ---------------------------------------------------------------- 1. 正規表現で置き換えるもの
 # 全角の英数字・記号と、ハイフンに見える記号を半角のハイフンにそろえる。
@@ -40,8 +40,8 @@ _FOLD.update({ord(dash): ord("-") for dash in "‐‑‒–—―−"})
 class _Rule(NamedTuple):
     tag: str
     regex: re.Pattern
-    group: int = 0                                  # 置き換える範囲（0 ならマッチ全体）
-    check: Callable[[str], bool] | None = None      # False を返したら、そのマッチは使わない
+    group: int = 0  # 置き換える範囲（0 ならマッチ全体）
+    check: Callable[[str], bool] | None = None  # False を返したら、そのマッチは使わない
 
 
 def _digits(text: str) -> str:
@@ -69,7 +69,7 @@ def _is_masked_card(text: str) -> bool:
 
 
 def _is_domestic_phone(text: str) -> bool:
-    return len(_digits(text)) in (10, 11)           # 日本の電話番号は10桁か11桁
+    return len(_digits(text)) in (10, 11)  # 日本の電話番号は10桁か11桁
 
 
 def _has_digit(text: str) -> bool:
@@ -77,11 +77,15 @@ def _has_digit(text: str) -> bool:
 
 
 _URL_CHARS = r"A-Za-z0-9\-._~:/?#@!$&'*+,;=%"
-_URL_LAST = r"[A-Za-z0-9\-_~/#@$&*+=%]"             # URLの最後の1文字（文末の . , ) などは含めない）
+_URL_LAST = (
+    r"[A-Za-z0-9\-_~/#@$&*+=%]"  # URLの最後の1文字（文末の . , ) などは含めない）
+)
 _URL_PATH = rf"(?::\d+)?(?:/[{_URL_CHARS}]*{_URL_LAST})?"
 # 「amazon.co.jp」のように http:// の無いドメイン。誤爆を避けるため、よく使うTLDだけ対象にする
-_TLDS = ("com|net|org|info|biz|jp|io|me|tv|us|uk|de|fr|cn|kr|app|dev|ai|xyz|site|shop|online|"
-         "tokyo|co|ne|or|ac|go|ed")
+_TLDS = (
+    "com|net|org|info|biz|jp|io|me|tv|us|uk|de|fr|cn|kr|app|dev|ai|xyz|site|shop|online|"
+    "tokyo|co|ne|or|ac|go|ed"
+)
 _NO_ALNUM_BEFORE = r"(?<![A-Za-z0-9@./_\-])"
 _NO_ALNUM_AFTER = r"(?![A-Za-z0-9\-]|\.[A-Za-z0-9])"
 _PHONE_BEFORE = r"(?<![0-9A-Za-z\-+])"
@@ -93,8 +97,13 @@ _ID_KEYWORDS = (
 )
 
 
-def _rule(tag: str, pattern: str, flags: int = 0, group: int = 0,
-          check: Callable[[str], bool] | None = None) -> _Rule:
+def _rule(
+    tag: str,
+    pattern: str,
+    flags: int = 0,
+    group: int = 0,
+    check: Callable[[str], bool] | None = None,
+) -> _Rule:
     return _Rule(tag, re.compile(pattern, flags), group, check)
 
 
@@ -102,37 +111,80 @@ def _rule(tag: str, pattern: str, flags: int = 0, group: int = 0,
 _RULES = [
     # URL（括弧は含めない: 「こちら (https://...)」の閉じ括弧を巻き込まないため）
     _rule("<__URL__>", rf"(?:https?|ftp)://[{_URL_CHARS}]*{_URL_LAST}", re.I),
-    _rule("<__URL__>", rf"{_NO_ALNUM_BEFORE}www\.[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+{_URL_PATH}"
-                       rf"{_NO_ALNUM_AFTER}", re.I),
-    _rule("<__URL__>", rf"{_NO_ALNUM_BEFORE}(?:[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?\.)+"
-                       rf"(?:{_TLDS}){_NO_ALNUM_AFTER}{_URL_PATH}", re.I),
+    _rule(
+        "<__URL__>",
+        rf"{_NO_ALNUM_BEFORE}www\.[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+{_URL_PATH}"
+        rf"{_NO_ALNUM_AFTER}",
+        re.I,
+    ),
+    _rule(
+        "<__URL__>",
+        rf"{_NO_ALNUM_BEFORE}(?:[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?\.)+"
+        rf"(?:{_TLDS}){_NO_ALNUM_AFTER}{_URL_PATH}",
+        re.I,
+    ),
     # メールアドレス（URLの中のものは URL として先に置き換わる）
-    _rule("<__EMAIL__>", r"(?:mailto:)?[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+", re.I),
+    _rule(
+        "<__EMAIL__>",
+        r"(?:mailto:)?[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+",
+        re.I,
+    ),
     # IPv4アドレス
-    _rule("<__IP_ADDRESS__>", r"(?<![0-9.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}"
-                              r"(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![0-9]|\.[0-9])"),
+    _rule(
+        "<__IP_ADDRESS__>",
+        r"(?<![0-9.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}"
+        r"(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![0-9]|\.[0-9])",
+    ),
     # クレジットカード番号: 4-4-4-4 / 4-6-5 の区切りつき、伏せ字つき、区切りなし（Luhnで検算）
-    _rule("<__CARD_NUMBER__>", r"(?<![0-9\-])(?:\d{4}[ \-]\d{4}[ \-]\d{4}[ \-]\d{4}|"
-                               r"\d{4}[ \-]\d{6}[ \-]\d{4,5})(?![0-9\-])"),
-    _rule("<__CARD_NUMBER__>", rf"(?<![0-9\-])(?:[0-9{_MASK}]{{4}}[ \-]?){{3}}[0-9]{{4}}(?![0-9\-])",
-          check=_is_masked_card),
+    _rule(
+        "<__CARD_NUMBER__>",
+        r"(?<![0-9\-])(?:\d{4}[ \-]\d{4}[ \-]\d{4}[ \-]\d{4}|"
+        r"\d{4}[ \-]\d{6}[ \-]\d{4,5})(?![0-9\-])",
+    ),
+    _rule(
+        "<__CARD_NUMBER__>",
+        rf"(?<![0-9\-])(?:[0-9{_MASK}]{{4}}[ \-]?){{3}}[0-9]{{4}}(?![0-9\-])",
+        check=_is_masked_card,
+    ),
     _rule("<__CARD_NUMBER__>", r"(?<![0-9])\d{13,19}(?![0-9])", check=_luhn),
     # 電話番号（国内の10〜11桁、フリーダイヤル、+81 の国際表記）
-    _rule("<__PHONE_NUMBER__>", rf"{_PHONE_BEFORE}\+81[ \-]?\d{{1,4}}[ \-]?\d{{1,4}}[ \-]?\d{{3,4}}(?![0-9])"),
-    _rule("<__PHONE_NUMBER__>", rf"{_PHONE_BEFORE}0(?:[5789]0|120|800|570)[ \-]?\d{{3,4}}[ \-]?\d{{3,4}}{_PHONE_AFTER}",
-          check=_is_domestic_phone),
-    _rule("<__PHONE_NUMBER__>", rf"{_PHONE_BEFORE}0\d{{1,4}}-\d{{1,4}}-\d{{3,4}}{_PHONE_AFTER}",
-          check=_is_domestic_phone),
-    _rule("<__PHONE_NUMBER__>", rf"{_PHONE_BEFORE}\(0\d{{1,4}}\)[ \-]?\d{{1,4}}-\d{{3,4}}{_PHONE_AFTER}",
-          check=_is_domestic_phone),
-    _rule("<__PHONE_NUMBER__>", rf"{_PHONE_BEFORE}0\d{{1,4}}\(\d{{1,4}}\)\d{{3,4}}{_PHONE_AFTER}",
-          check=_is_domestic_phone),
+    _rule(
+        "<__PHONE_NUMBER__>",
+        rf"{_PHONE_BEFORE}\+81[ \-]?\d{{1,4}}[ \-]?\d{{1,4}}[ \-]?\d{{3,4}}(?![0-9])",
+    ),
+    _rule(
+        "<__PHONE_NUMBER__>",
+        rf"{_PHONE_BEFORE}0(?:[5789]0|120|800|570)[ \-]?\d{{3,4}}[ \-]?\d{{3,4}}{_PHONE_AFTER}",
+        check=_is_domestic_phone,
+    ),
+    _rule(
+        "<__PHONE_NUMBER__>",
+        rf"{_PHONE_BEFORE}0\d{{1,4}}-\d{{1,4}}-\d{{3,4}}{_PHONE_AFTER}",
+        check=_is_domestic_phone,
+    ),
+    _rule(
+        "<__PHONE_NUMBER__>",
+        rf"{_PHONE_BEFORE}\(0\d{{1,4}}\)[ \-]?\d{{1,4}}-\d{{3,4}}{_PHONE_AFTER}",
+        check=_is_domestic_phone,
+    ),
+    _rule(
+        "<__PHONE_NUMBER__>",
+        rf"{_PHONE_BEFORE}0\d{{1,4}}\(\d{{1,4}}\)\d{{3,4}}{_PHONE_AFTER}",
+        check=_is_domestic_phone,
+    ),
     # 郵便番号（〒つき、または 123-4567）
-    _rule("<__POSTAL_CODE__>", r"(?<![0-9A-Za-z\-])(?:〒[ ]?\d{3}-?\d{4}|\d{3}-\d{4})(?![0-9A-Za-z\-])"),
+    _rule(
+        "<__POSTAL_CODE__>",
+        r"(?<![0-9A-Za-z\-])(?:〒[ ]?\d{3}-?\d{4}|\d{3}-\d{4})(?![0-9A-Za-z\-])",
+    ),
     # ID番号: 「注文番号: 249-1234567-1234567」の値の部分だけを置き換える（見出しは残す）
-    _rule("<__ID_NUMBER__>", rf"(?:{_ID_KEYWORDS})[】\]」』]?[\s:]*"
-                             r"([A-Za-z0-9][A-Za-z0-9\-]{4,})(?![A-Za-z0-9\-])",
-          group=1, check=_has_digit),
+    _rule(
+        "<__ID_NUMBER__>",
+        rf"(?:{_ID_KEYWORDS})[】\]」』]?[\s:]*"
+        r"([A-Za-z0-9][A-Za-z0-9\-]{4,})(?![A-Za-z0-9\-])",
+        group=1,
+        check=_has_digit,
+    ),
 ]
 
 
@@ -144,7 +196,7 @@ def remove_by_regex(text: str) -> str:
 def _apply_rules(text: str) -> tuple[str, list[tuple[int, int]]]:
     """(置き換えた文字列, その中でタグが入っている範囲の一覧) を返す。"""
     folded = text.translate(_FOLD)
-    taken = bytearray(len(text))                    # すでに置き換えると決めた位置
+    taken = bytearray(len(text))  # すでに置き換えると決めた位置
     found: list[tuple[int, int, str]] = []
     for rule in _RULES:
         for match in rule.regex.finditer(folded):
@@ -172,8 +224,10 @@ def _apply_rules(text: str) -> tuple[str, list[tuple[int, int]]]:
 
 
 # ---------------------------------------------------------------- 2. GiNZAで置き換えるもの
-_label_ids: dict[str, int] | None = None            # Ginzaのラベル -> 正規化ラベルID（ginza_labels）
-_entity_labels: dict[int, str] = {}                 # 正規化ラベルID -> タグ（entity_labels）
+_label_ids: dict[str, int] | None = (
+    None  # Ginzaのラベル -> 正規化ラベルID（ginza_labels）
+)
+_entity_labels: dict[int, str] = {}  # 正規化ラベルID -> タグ（entity_labels）
 _id_cache: dict[str, int | None] = {}
 _TAG_RE = re.compile(r"<__[A-Z_]+__>")
 
@@ -270,12 +324,16 @@ def _find_entities(text: str) -> list[tuple[int, int, str]]:
         offset += len(chunk)
 
     entities = []
-    docs = ginza_nlp.load_model().pipe((chunk for _, chunk in jobs), batch_size=config.PII_BATCH_SIZE)
+    docs = ginza_nlp.load_model().pipe(
+        (chunk for _, chunk in jobs), batch_size=config.PII_BATCH_SIZE
+    )
     for (offset, chunk), doc in zip(jobs, docs):
-        if doc.text != chunk:                       # 位置がずれると別の場所を消してしまうので止める
+        if doc.text != chunk:  # 位置がずれると別の場所を消してしまうので止める
             raise RuntimeError("GiNZAの解析結果の文字列が、元の文字列と一致しません。")
         for ent in doc.ents:
-            entities.append((offset + ent.start_char, offset + ent.end_char, ent.label_))
+            entities.append(
+                (offset + ent.start_char, offset + ent.end_char, ent.label_)
+            )
     return entities
 
 
@@ -302,8 +360,12 @@ def remove_by_ginza(text: str, protected: list[tuple[int, int]] | None = None) -
         if tag is None or any(locked[start:end]):
             continue
         previous = spans[-1] if spans else None
-        # 同じタグが隣り合うとき（空白だけを挟むときも）は1つにまとめる。「大川 晴矢」など
-        if previous and previous[2] == tag and not text[previous[1]:start].strip(" \t　"):
+        # 同じタグが隣り合うとき（空白だけを挟むときも）は1つにまとめる。
+        if (
+            previous
+            and previous[2] == tag
+            and not text[previous[1] : start].strip(" \t　")
+        ):
             spans[-1] = (previous[0], end, tag)
         else:
             spans.append((start, end, tag))
