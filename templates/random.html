@@ -1,0 +1,1081 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>メール確認・編集（ランダム抽出）</title>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #202733;
+      background: #f2f5f9;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; padding-bottom: 150px; background: #f2f5f9; }
+    header { padding: 16px 22px; background: #202b3c; color: #fff; }
+    header h1 { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: .02em; }
+    header p { margin: 5px 0 0; color: #d2d9e3; font-size: 13px; }
+    .page { width: min(1900px, 100%); margin: 0 auto; padding: 16px; }
+    .panel { background: #fff; border: 1px solid #d8e0e9; border-radius: 12px; box-shadow: 0 2px 6px #1720330b; }
+
+    /* 画面上部のメール一覧 */
+    .list-panel { padding: 14px 16px 12px; margin-bottom: 16px; }
+    .list-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+    .list-title { display: flex; align-items: baseline; gap: 10px; min-width: max-content; }
+    .list-title h2 { margin: 0; font-size: 17px; }
+    .muted { color: #66758a; font-size: 12px; }
+    .search { display: flex; gap: 7px; width: min(480px, 58%); }
+    .filter-toolbar {
+      display: grid; grid-template-columns: repeat(4, minmax(150px, 1fr)) auto;
+      align-items: end; gap: 9px; margin-top: 12px; padding: 11px 0 3px;
+      border-top: 1px solid #e6ebf1;
+    }
+    .filter-field { min-width: 0; }
+    .filter-field label { display: block; margin-bottom: 5px; color: #526176; font-size: 11px; font-weight: 800; }
+    .filter-field select {
+      width: 100%; min-width: 0; padding: 8px 9px; border: 1px solid #bdc9d7;
+      border-radius: 7px; background: #fff; color: #25364b; font: inherit; font-size: 12px;
+    }
+    .filter-field select:focus { outline: 3px solid #b9d7fa; border-color: #397bc6; }
+    .filter-actions { display: grid; gap: 6px; min-width: 118px; }
+    .filter-actions button { min-height: 34px; padding: 6px 9px; font-size: 11px; }
+    .filter-summary { margin-top: 7px; color: #526176; font-size: 11px; }
+    .filter-summary.active { color: #174e84; font-weight: 750; }
+    .keyboard-hint { margin-top: 6px; color: #66758a; font-size: 11px; }
+    input, textarea, button { font: inherit; }
+    input[type="text"], input[type="number"], textarea {
+      width: 100%; border: 1px solid #bdc9d7; border-radius: 7px;
+      padding: 9px 10px; background: #fff; color: #202733;
+    }
+    input:focus, textarea:focus { outline: 3px solid #b9d7fa; border-color: #397bc6; }
+    button { border: 1px solid #bdc9d7; border-radius: 7px; padding: 8px 12px; background: #fff; color: #202733; cursor: pointer; }
+    button:hover { background: #f0f4f8; }
+    button.primary { background: #245fa8; color: #fff; border-color: #245fa8; font-weight: 700; }
+    button.primary:hover { background: #1c4f90; }
+    button:disabled { opacity: .45; cursor: not-allowed; }
+    #recordList {
+      display: grid; grid-auto-flow: column; grid-auto-columns: minmax(250px, 310px);
+      gap: 9px; overflow-x: auto; overflow-y: hidden; padding: 12px 2px 9px;
+      margin-top: 8px; border-top: 1px solid #e6ebf1; scroll-snap-type: x proximity;
+    }
+    .record-item {
+      display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+      min-width: 0; min-height: 112px; padding: 10px 11px; text-align: left;
+      border: 1px solid #dce3eb; border-radius: 9px; background: #fff; scroll-snap-align: start;
+    }
+    .record-item:hover { background: #f7faff; border-color: #9bbce0; }
+    .record-item.active { background: #eaf3ff; border: 2px solid #3678bd; padding: 9px 10px; box-shadow: 0 0 0 2px #3678bd14; }
+    .record-topline { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .record-id { font-size: 13px; font-weight: 800; color: #233247; }
+    .record-subject { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; min-height: 36px; font-size: 12px; line-height: 1.5; font-weight: 650; color: #3d4b5e; }
+    .record-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+    .small-tag { display: inline-flex; align-items: center; border-radius: 5px; padding: 3px 6px; font-size: 10px; font-weight: 750; line-height: 1.25; background: #edf1f6; color: #455367; }
+    .small-tag.spam { background: #ffeded; color: #a52626; }
+    .small-tag.ham { background: #e7f6ed; color: #17643a; }
+    .small-tag.reviewed { background: #e7f0ff; color: #235a9a; }
+    .small-tag.pending { background: #fff3d8; color: #815500; }
+    .record-genres { color: #66758a; font-size: 10px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pager { display: flex; justify-content: flex-end; align-items: center; gap: 10px; margin-top: 2px; font-size: 12px; color: #596574; }
+    #recordList.completed-strip {
+      display: flex; gap: 8px; min-height: 64px; margin-top: 9px; padding: 9px 2px 7px;
+      overflow-x: auto; overflow-y: hidden; border-top: 1px solid #e6ebf1;
+      scroll-snap-type: x proximity;
+    }
+    .completed-item {
+      display: flex; flex: 0 0 260px; flex-direction: column; gap: 4px; min-width: 0;
+      padding: 8px 10px; border: 1px solid #dce3eb; border-radius: 8px;
+      background: #f7f9fc; scroll-snap-align: start; text-align: left; cursor: pointer;
+    }
+    .completed-item:hover { border-color: #6e9ac7; background: #edf5ff; }
+    .completed-item.active { border: 2px solid #3678bd; padding: 7px 9px; background: #eaf3ff; }
+    .completed-topline { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .completed-number { color: #245b95; font-size: 11px; font-weight: 800; }
+    .completed-classification { font-size: 11px; font-weight: 900; padding: 4px 8px; border-radius: 6px; letter-spacing: .02em; }
+    .completed-classification.spam { background: #c62828; color: #fff; }
+    .completed-classification.ham { background: #187342; color: #fff; }
+    .completed-filters { grid-template-columns: repeat(3, minmax(170px, 1fr)); }
+    .completed-id { color: #66758a; font-size: 10px; }
+    .completed-subject { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #344052; font-size: 12px; font-weight: 700; }
+    .completed-genre { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #66758a; font-size: 10px; }
+    .completed-empty { align-self: center; padding: 8px 4px; color: #78869a; font-size: 12px; }
+    .genre-change-hint { margin-top: 5px; color: #684fa5; font-size: 11px; }
+
+    /* 本文比較＋右側の確認フォーム */
+    .workspace { min-width: 0; }
+    .workspace-grid { display: grid; grid-template-columns: minmax(0, 1fr) 350px; gap: 16px; align-items: start; }
+    .compare-panel { min-width: 0; padding: 17px; }
+    .review-panel {
+      position: sticky; top: 14px; align-self: start; min-width: 0;
+      max-height: calc(100vh - 28px); overflow-y: auto; padding: 17px;
+      border-top: 4px solid #286bb4;
+    }
+    .empty { padding: 58px 20px; text-align: center; color: #667385; }
+    .record-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    .record-heading h2 { margin: 0; font-size: 19px; }
+    .record-heading .sub { color: #647184; font-size: 12px; margin-top: 4px; }
+    .subject-compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 13px; }
+    .subject-field { min-width: 0; }
+    .subject-input { font-weight: 650; }
+    label { display: block; margin-bottom: 6px; color: #344052; font-size: 13px; font-weight: 750; }
+    .readonly { background: #f3f6fa !important; color: #445064 !important; }
+
+    /* ラベル・ジャンル名を大きく表示 */
+    .meta-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin-bottom: 16px; }
+    .meta-card { min-width: 0; padding: 11px 12px; border: 1px solid #dce4ed; border-radius: 9px; background: #f8fafc; }
+    .meta-card.label-card { background: #f5f8fc; border-left: 4px solid #718096; }
+    .meta-card.source-card { background: #eef6ff; border-color: #c8def5; border-left: 4px solid #3479bb; }
+    .meta-card.requirement-card { background: #f2efff; border-color: #d9d0ff; border-left: 4px solid #7457bd; }
+    .meta-label { display: block; margin-bottom: 5px; color: #526176; font-size: 11px; font-weight: 800; letter-spacing: .03em; }
+    .meta-value { display: block; overflow-wrap: anywhere; color: #26364a; font-size: 15px; font-weight: 800; line-height: 1.4; }
+    .meta-card.source-card .meta-value { color: #174e84; }
+    .meta-card.requirement-card .meta-value { color: #553d9c; }
+    .meta-card.label-card .meta-value.spam { color: #b42318; }
+    .meta-card.label-card .meta-value.ham { color: #187044; }
+    .meta-code { display: block; margin-top: 5px; color: #69788c; font-size: 11px; font-weight: 600; }
+    .meta-select {
+      display: block; width: 100%; margin-top: 5px; padding: 8px 9px;
+      border: 1px solid #a9bfd8; border-radius: 7px; background: #fff;
+      color: #25364b; font: inherit; font-size: 13px; font-weight: 700;
+    }
+    .source-card .meta-select { border-color: #8eb8df; }
+    .requirement-card .meta-select { border-color: #b4a5e8; }
+    .meta-select:focus { outline: 3px solid #c5def8; }
+
+    .compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .body-field { min-width: 0; }
+    .body-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 28px; }
+    .body-label label { margin: 0 0 6px; }
+    .mode-tag { margin-bottom: 6px; padding: 3px 7px; border-radius: 5px; font-size: 10px; font-weight: 800; white-space: nowrap; }
+    .mode-tag.readonly-tag { color: #566579; background: #e9edf2; }
+    .mode-tag.edit-tag { color: #155795; background: #dcecff; }
+    textarea { resize: vertical; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #originalBody, #processedBody { height: 64vh; min-height: 460px; max-height: 850px; font-size: 13px; }
+    #originalBody { background: #f5f7fa !important; }
+    #processedBody { border: 2px solid #6c9dd2; background: #fff; }
+    #processedBody:focus { border-color: #286bb4; outline: 3px solid #c5def8; }
+
+    .review-heading { margin-bottom: 14px; padding-bottom: 11px; border-bottom: 1px solid #e3e9f0; }
+    .review-heading h3 { margin: 0; color: #24364c; font-size: 18px; }
+    .review-heading p { margin: 5px 0 0; color: #68778a; font-size: 11px; line-height: 1.5; }
+    .review-field { margin-bottom: 14px; }
+    .review-field label { font-size: 13px; }
+    #reviewStatus { font-weight: 650; }
+    .field-note { display: block; margin-top: 5px; color: #68778a; font-size: 11px; line-height: 1.5; }
+    #comment { min-height: 180px; }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 17px; }
+    .actions button { min-height: 40px; }
+    #saveButton, #returnCurrentButton { grid-column: 1 / -1; min-height: 42px; }\n    #saveButton { min-height: 46px; font-size: 15px; }
+    #message { grid-column: 1 / -1; min-height: 18px; font-size: 12px; color: #23633c; overflow-wrap: anywhere; }
+    #message.error { color: #b42318; }
+
+    .token-help {
+      margin-top: 13px; padding: 10px 12px; border: 1px solid #d7e3f0;
+      border-radius: 9px; background: #f6f9fd;
+    }
+    .token-help summary {
+      cursor: pointer; color: #2d4d70; font-size: 12px; font-weight: 800;
+    }
+    .token-help-note { margin: 7px 0 9px; color: #63748a; font-size: 11px; }
+    .token-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+    .token-button {
+      display: flex; min-width: 0; align-items: center; justify-content: space-between;
+      gap: 8px; padding: 7px 8px; border-color: #d4dfeb; text-align: left;
+      background: #fff; font-size: 11px;
+    }
+    .token-button code { min-width: 0; overflow-wrap: anywhere; color: #154f87; font-size: 11px; }
+    .token-button kbd {
+      flex: 0 0 auto; padding: 2px 4px; border: 1px solid #cad5e2;
+      border-radius: 4px; background: #eef2f7; color: #45556b; font-size: 10px;
+    }
+    .token-button:hover { border-color: #6e9ac7; background: #edf5ff; }
+
+    .replacement-panel {
+      margin-top: 14px; padding: 13px; border: 1px solid #d4e3d9;
+      border-radius: 10px; background: #f7fbf8;
+    }
+    .replacement-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+    .replacement-heading h3 { margin: 0; color: #22543a; font-size: 15px; }
+    .replacement-note { margin: 5px 0 11px; color: #607569; font-size: 11px; line-height: 1.55; }
+    .rule-form-grid { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 8px; }
+    .rule-form-field { min-width: 0; }
+    .rule-form-field.full { grid-column: 1 / -1; }
+    .rule-form-field label { margin-bottom: 4px; font-size: 11px; }
+    .rule-form-field input, .rule-form-field select, .rule-form-field textarea {
+      width: 100%; min-width: 0; border: 1px solid #b9cabe; border-radius: 6px;
+      padding: 7px 8px; background: #fff; color: #25364b; font: inherit; font-size: 12px;
+    }
+    .rule-form-field textarea { min-height: 62px; resize: vertical; }
+    .rule-form-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+    #addRuleButton { background: #286b45; color: #fff; border-color: #286b45; font-size: 12px; font-weight: 750; }
+    #ruleMessage { margin-top: 7px; min-height: 16px; color: #23633c; font-size: 11px; }
+    #ruleMessage.error { color: #b42318; }
+    .rule-list { display: grid; gap: 7px; margin-top: 10px; }
+    .rule-empty { padding: 10px; border: 1px dashed #c6d5ca; border-radius: 7px; color: #6b7b70; font-size: 11px; }
+    .rule-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 9px; border: 1px solid #d8e5db; border-radius: 8px; background: #fff; }
+    .rule-name { display: block; color: #264b34; font-size: 12px; font-weight: 800; overflow-wrap: anywhere; }
+    .rule-detail { display: block; margin-top: 3px; color: #647468; font-size: 10px; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .rule-card-actions { display: flex; gap: 5px; }
+    .rule-card-actions button { padding: 6px 8px; font-size: 10px; white-space: nowrap; }
+    .rule-apply { color: #fff; background: #286b45; border-color: #286b45; font-weight: 750; }
+    .rule-delete { color: #9b2727; border-color: #e4c5c5; }
+
+    /* 画面下部に固定する置換ルールのクイック適用バー。元の一覧・登録欄はページ内に残す。 */
+    .quick-rule-dock {
+      position: fixed; z-index: 1000; left: 50%; bottom: 10px; transform: translateX(-50%);
+      width: min(1900px, calc(100vw - 32px)); max-height: 132px; overflow: hidden;
+      padding: 10px 13px; border: 1px solid #b8cfc0; border-top: 4px solid #286b45;
+      border-radius: 12px; background: rgba(250, 253, 251, .98);
+      box-shadow: 0 5px 24px rgba(25, 45, 32, .22); backdrop-filter: blur(8px);
+    }
+    .quick-rule-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 7px; }
+    .quick-rule-head strong { color: #22543a; font-size: 12px; }
+    .quick-rule-head span { color: #607569; font-size: 10px; }
+    .quick-rule-head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 9px; min-width: 0; }
+    .quick-rule-hide {
+      flex: 0 0 auto; padding: 5px 9px; border-color: #b8cfc0; border-radius: 6px;
+      color: #28583b; background: #fff; font-size: 10px; font-weight: 750;
+    }
+    .quick-rule-hide:hover { background: #edf6ef; }
+    .quick-rule-show {
+      position: fixed; z-index: 1001; right: 16px; bottom: 12px; padding: 10px 14px;
+      border: 1px solid #1f5637; border-radius: 9px; background: #286b45; color: #fff;
+      box-shadow: 0 4px 16px rgba(25, 45, 32, .24); font-size: 12px; font-weight: 800;
+    }
+    .quick-rule-show:hover { background: #1f5637; }
+    body.quick-dock-hidden { padding-bottom: 24px; }
+    .quick-rule-list { display: flex; gap: 7px; overflow-x: auto; overflow-y: hidden; padding: 1px 1px 5px; }
+    .quick-rule-item { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; min-width: 0; max-width: 330px;
+      padding: 6px 7px 6px 10px; border: 1px solid #cbdccf; border-radius: 8px; background: #fff; }
+    .quick-rule-info { min-width: 0; }
+    .quick-rule-name { display: block; max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #264b34; font-size: 11px; font-weight: 800; }
+    .quick-rule-meta { display: block; margin-top: 2px; color: #68796d; font-size: 9px; white-space: nowrap; }
+    .quick-rule-apply { flex: 0 0 auto; padding: 6px 10px; border-color: #286b45; background: #286b45; color: #fff; font-size: 10px; font-weight: 800; }
+    .quick-rule-apply:hover:not(:disabled) { background: #1f5637; }
+    .quick-rule-empty { padding: 5px 2px; color: #6b7b70; font-size: 11px; }
+    .quick-rule-status { margin-top: 4px; min-height: 13px; color: #23633c; font-size: 10px; overflow-wrap: anywhere; }
+    .quick-rule-status.error { color: #b42318; }
+
+    @media (max-width: 1180px) {
+      .workspace-grid { grid-template-columns: minmax(0, 1fr) 320px; }
+      .meta-grid { grid-template-columns: 1fr; }
+      .meta-card { display: grid; grid-template-columns: 125px minmax(0, 1fr); align-items: center; column-gap: 8px; }
+      .meta-label { margin: 0; }
+      .meta-code { grid-column: 2; margin-top: 2px; }
+    }
+    @media (max-width: 900px) {
+      body { padding-bottom: 160px; }
+      .quick-rule-dock { max-height: 150px; }
+      .workspace-grid { grid-template-columns: 1fr; }
+      .review-panel { position: static; max-height: none; overflow: visible; }
+      .meta-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .meta-card { display: block; }
+      .meta-label { margin-bottom: 5px; }
+      .meta-code { margin-top: 5px; }
+    }
+    @media (max-width: 680px) {
+      body { padding-bottom: 190px; }
+      .quick-rule-dock { width: calc(100vw - 16px); bottom: 6px; max-height: 178px; padding: 9px; }
+      .quick-rule-name { max-width: 155px; }
+      .quick-rule-head-actions { gap: 5px; }
+      .quick-rule-head-actions span { max-width: 48%; text-align: right; }
+      .quick-rule-hide { padding: 5px 7px; }
+      .quick-rule-show { right: 10px; bottom: 8px; }
+      .page { padding: 10px; }
+      header { padding: 14px; }
+      .list-toolbar { align-items: stretch; flex-direction: column; }
+      .search { width: 100%; }
+      .filter-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .filter-actions { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; }
+      #recordList { grid-auto-columns: minmax(220px, 82vw); }
+      .compare-panel, .review-panel { padding: 13px; }
+      .meta-grid, .compare-grid, .subject-compare-grid { grid-template-columns: 1fr; }
+      .meta-card { display: block; }
+      .body-label { margin-top: 4px; }
+      #originalBody, #processedBody { height: 48vh; min-height: 300px; }
+      .pager { justify-content: space-between; }
+    }
+  </style>
+</head>
+<body>
+<header>
+  <h1>メール確認・編集</h1>
+  <p>未編集メールを表示し、OKで保存したタイミングで次のメールを抽選します。過去メールの再編集中も現在の抽選メールは保持されます。</p>
+</header>
+
+<div class="page">
+  <section class="panel list-panel" aria-label="登録済みメール一覧">
+    <div class="list-toolbar">
+      <div class="list-title">
+        <h2>登録済みメール（選択して再編集）</h2>
+        <span id="totalCount" class="muted">0件登録</span>
+      </div>
+    </div>
+    <div class="filter-toolbar completed-filters" style="grid-template-columns:repeat(3,minmax(170px,1fr));">
+      <div class="filter-field">
+        <label for="completedMaliciousFilter">正常／悪性</label>
+        <select id="completedMaliciousFilter">
+          <option value="all">すべて</option>
+          <option value="0">正常メール</option>
+          <option value="1">悪性メール</option>
+        </select>
+      </div>
+      <div class="filter-field">
+        <label for="completedRequirementFilter">要件ジャンル</label>
+        <select id="completedRequirementFilter"><option value="all">すべて</option></select>
+      </div>
+      <div class="filter-field">
+        <label for="completedSourceFilter">送信元ジャンル</label>
+        <select id="completedSourceFilter"><option value="all">すべて</option></select>
+      </div>
+    </div>
+    <div class="muted" style="margin-top:5px;">過去にOKを押したメールだけが表示されます。選択して再編集できます。現在の抽選メールは保持されます。</div>
+    <div id="recordList" class="completed-strip" aria-live="polite">
+      <div class="completed-empty">登録済みメールはここに表示されます。クリックすると再編集できます。</div>
+    </div>
+    <div class="filter-toolbar" style="grid-template-columns:minmax(220px,360px); margin-top:12px;">
+      <div class="filter-field">
+        <label for="drawMaliciousFilter">次回抽選するメール</label>
+        <select id="drawMaliciousFilter">
+          <option value="all">正常・悪性の両方から抽選</option>
+          <option value="1">悪性メールから抽選</option>
+          <option value="0">正常メールから抽選</option>
+        </select>
+      </div>
+    </div>
+    <div class="muted" style="margin-top:4px;">この設定は次回の抽選に適用されます。現在表示中のメールは変更されず、OKを押した後に指定した種類から次のメールを抽選します。</div>
+    <div id="selectionSummary" class="filter-summary">
+      要件ジャンルごとのOK件数が少ないものを優先し、同数の場合はランダムに選びます。
+    </div>
+    <div id="genreChangeHint" class="genre-change-hint" hidden>
+      要件ジャンルの変更は、今回OKを押した後の次回抽選に反映されます。
+    </div>
+  </section>
+
+  <main class="workspace">
+    <div id="emptyState" class="panel empty">メールを準備しています...</div>
+
+    <div id="editor" class="workspace-grid" hidden>
+      <section class="panel compare-panel">
+        <div class="record-heading">
+          <div>
+            <h2 id="recordTitle">処理済みメール</h2>
+            <div class="sub" id="recordSubtitle">元メールと加工後メールを左右に並べて比較します。</div>
+          </div>
+        </div>
+
+        <div class="subject-compare-grid">
+          <div class="subject-field">
+            <div class="body-label">
+              <label for="originalSubject">元メール件名</label>
+              <span class="mode-tag readonly-tag">閲覧のみ</span>
+            </div>
+            <input id="originalSubject" class="readonly subject-input" type="text" readonly>
+          </div>
+          <div class="subject-field">
+            <div class="body-label">
+              <label for="processedSubject">加工後メール件名</label>
+              <span class="mode-tag edit-tag">編集できます</span>
+            </div>
+            <input id="processedSubject" class="subject-input" type="text" placeholder="加工後の件名を入力">
+          </div>
+        </div>
+
+        <div class="meta-grid" aria-label="メールの分類情報">
+          <div class="meta-card label-card">
+            <span class="meta-label">メール分類ラベル</span>
+            <strong id="maliciousBadge" class="meta-value">未設定</strong>
+            <span id="maliciousRaw" class="meta-code">ラベル値: -</span>
+          </div>
+          <div class="meta-card source-card">
+            <label class="meta-label" for="sourceGenreSelect">取得元ジャンル（変更可能）</label>
+            <select id="sourceGenreSelect" class="meta-select" aria-label="取得元ジャンル"></select>
+            <span id="sourceGenreCode" class="meta-code">選択ID: 未設定</span>
+          </div>
+          <div class="meta-card requirement-card">
+            <label class="meta-label" for="requirementGenreSelect">要件ジャンル（変更可能）</label>
+            <select id="requirementGenreSelect" class="meta-select" aria-label="要件ジャンル"></select>
+            <span id="requirementGenreCode" class="meta-code">選択ID: 未設定</span>
+          </div>
+        </div>
+
+        <div class="compare-grid">
+          <div class="body-field">
+            <div class="body-label">
+              <label for="originalBody">元メール本文</label>
+              <span class="mode-tag readonly-tag">閲覧のみ</span>
+            </div>
+            <textarea id="originalBody" class="readonly" readonly spellcheck="false"></textarea>
+          </div>
+          <div class="body-field">
+            <div class="body-label">
+              <label for="processedBody">加工後メール本文</label>
+              <span class="mode-tag edit-tag">編集できます</span>
+            </div>
+            <textarea id="processedBody" spellcheck="false"></textarea>
+          </div>
+        </div>
+
+        <details class="token-help">
+          <summary>定型タグの入力（加工後件名・加工後本文で使用できます）</summary>
+          <p class="token-help-note">加工後件名または加工後本文にカーソルを置き、Ctrl + Shift + 1〜8 を押すとタグを挿入します。ボタンをクリックしても挿入できます。</p>
+          <div class="token-list">
+            <button class="token-button" type="button" data-token-index="0"><code>&lt;__COMPANY__&gt;</code><kbd>Ctrl + Shift + 1</kbd></button>
+            <button class="token-button" type="button" data-token-index="1"><code>&lt;__PRODUCT__&gt;</code><kbd>Ctrl + Shift + 2</kbd></button>
+            <button class="token-button" type="button" data-token-index="2"><code>&lt;__URL__&gt;</code><kbd>Ctrl + Shift + 3</kbd></button>
+            <button class="token-button" type="button" data-token-index="3"><code>&lt;__DATETIME__&gt;</code><kbd>Ctrl + Shift + 4</kbd></button>
+            <button class="token-button" type="button" data-token-index="4"><code>&lt;__PERSON__&gt;</code><kbd>Ctrl + Shift + 5</kbd></button>
+            <button class="token-button" type="button" data-token-index="5"><code>&lt;__COMPANY_WITH_AVOIDANCE__&gt;</code><kbd>Ctrl + Shift + 6</kbd></button>
+            <button class="token-button" type="button" data-token-index="6"><code>&lt;__PRODUCT_WITH_AVOIDANCE__&gt;</code><kbd>Ctrl + Shift + 7</kbd></button>
+            <button class="token-button" type="button" data-token-index="7"><code>&lt;__LOCATION__&gt;</code><kbd>Ctrl + Shift + 8</kbd></button>
+          </div>
+        </details>
+
+        <section class="replacement-panel" aria-label="よくある修正ルール">
+          <div class="replacement-heading">
+            <h3>よくある修正ルール</h3>
+          </div>
+          <p class="replacement-note">フレーズまたは正規表現と置換後の文字列を登録します。「適用」で編集中のメールに反映し、右側の「OK（保存して次へ）」でDBへ保存します。</p>
+          <div class="rule-form-grid">
+            <div class="rule-form-field">
+              <label for="ruleName">ルール名</label>
+              <input id="ruleName" type="text" maxlength="100" placeholder="例：不要な敬称を削除">
+            </div>
+            <div class="rule-form-field">
+              <label for="ruleMode">一致方法</label>
+              <select id="ruleMode">
+                <option value="phrase">フレーズ一致</option>
+                <option value="regex">正規表現</option>
+              </select>
+            </div>
+            <div class="rule-form-field full">
+              <label for="rulePattern">検索フレーズ／正規表現</label>
+              <input id="rulePattern" type="text" placeholder="置換対象となる文字列や正規表現">
+            </div>
+            <div class="rule-form-field full">
+              <label for="ruleReplacement">置換後の文字列</label>
+              <textarea id="ruleReplacement" placeholder="一致部分を何に置き換えるか"></textarea>
+            </div>
+            <div class="rule-form-field full">
+              <label for="ruleTarget">適用先</label>
+              <select id="ruleTarget">
+                <option value="body">加工後本文</option>
+                <option value="subject">加工後件名</option>
+                <option value="both">加工後件名・本文の両方</option>
+              </select>
+            </div>
+          </div>
+          <div class="rule-form-actions">
+            <button id="addRuleButton" type="button">修正ルールを登録</button>
+          </div>
+          <div id="ruleMessage" role="status" aria-live="polite"></div>
+          <div id="ruleList" class="rule-list"><div class="rule-empty">登録済みルールを読み込み中...</div></div>
+        </section>
+      </section>
+
+      <aside class="panel review-panel" aria-label="確認フォーム">
+        <div class="review-heading">
+          <h3>確認フォーム</h3>
+          <p>加工内容・分類・確認情報を確認し、「OK」を押すとDBへ保存して次のメールを抽選します。ジャンルIDは左側から変更できます。</p>
+        </div>
+        <div class="review-field">
+          <label for="reviewStatus">確認状況</label>
+          <input id="reviewStatus" type="text" list="statusOptions" placeholder="例：ok / ng / 保留">
+          <datalist id="statusOptions"></datalist>
+        </div>
+        <div class="review-field">
+          <label for="comment">コメント・修正内容</label>
+          <textarea id="comment" placeholder="確認結果や修正理由、修正した箇所など"></textarea>
+        </div>
+        <div class="actions">
+          <button id="saveButton" class="primary" type="button">OK（保存して次へ）</button>
+          <button id="returnCurrentButton" type="button" hidden>現在選択中のメールに戻る</button>
+          <span id="message" role="status" aria-live="polite"></span>
+        </div>
+      </aside>
+    </div>
+  </main>
+</div>
+
+<div id="quickRuleDock" class="quick-rule-dock" aria-label="置換ルールのクイック適用">
+  <div class="quick-rule-head">
+    <strong>置換ルール（クイック適用）</strong>
+    <div class="quick-rule-head-actions">
+      <span>画面下部からワンクリックで適用できます。DBへの保存は「OK（保存して次へ）」を押してください。</span>
+      <button id="hideQuickRuleDock" class="quick-rule-hide" type="button"
+              aria-controls="quickRuleDock" aria-expanded="true" title="クイック適用バーを隠す">非表示</button>
+    </div>
+  </div>
+  <div id="quickRuleList" class="quick-rule-list"><div class="quick-rule-empty">登録済みルールを読み込み中...</div></div>
+  <div id="quickRuleMessage" class="quick-rule-status" role="status" aria-live="polite"></div>
+</div>
+<button id="showQuickRuleDock" class="quick-rule-show" type="button" hidden
+        aria-controls="quickRuleDock" aria-expanded="false">置換ルールを表示</button>
+
+<script>
+  let currentRecord = null;
+  // 抽選済みの未完了メールを保持し、過去メールの再編集後も同じメールへ戻せるようにする。
+  let pendingRecord = null;
+  let pendingDraft = null;
+  let replacementRules = [];
+  let saving = false;
+  const QUICK_DOCK_VISIBILITY_KEY = 'mailReview.quickRuleDockVisible';
+
+  const $ = (id) => document.getElementById(id);
+  const asText = (value) => value === null || value === undefined ? '' : String(value);
+
+  function setQuickRuleDockVisible(visible, persist = true) {
+    $('quickRuleDock').hidden = !visible;
+    $('showQuickRuleDock').hidden = visible;
+    document.body.classList.toggle('quick-dock-hidden', !visible);
+    $('hideQuickRuleDock').setAttribute('aria-expanded', String(visible));
+    $('showQuickRuleDock').setAttribute('aria-expanded', String(visible));
+    if (persist) {
+      try { localStorage.setItem(QUICK_DOCK_VISIBILITY_KEY, visible ? '1' : '0'); }
+      catch (_) { /* localStorageが使えなくても画面内の切替は継続します。 */ }
+    }
+  }
+
+  function initializeQuickRuleDockVisibility() {
+    let visible = true;
+    try {
+      const saved = localStorage.getItem(QUICK_DOCK_VISIBILITY_KEY);
+      if (saved === '0') visible = false;
+      else if (saved === '1') visible = true;
+    } catch (_) { /* 初期値を表示にします。 */ }
+    setQuickRuleDockVisible(visible, false);
+  }
+
+  function maliciousLabel(value) {
+    const raw = asText(value).trim();
+    if (raw === '1') return { text: '迷惑メール', css: 'spam', raw };
+    if (raw === '0') return { text: '正常メール', css: 'ham', raw };
+    return { text: raw || '未設定', css: '', raw };
+  }
+
+  function makeTag(text, css = '') {
+    const tag = document.createElement('span');
+    tag.className = `small-tag ${css}`.trim();
+    tag.textContent = text;
+    return tag;
+  }
+
+  async function api(url, options = {}) {
+    const response = await fetch(url, {
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      ...options,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+    return payload;
+  }
+
+  function setMessage(message, isError = false) {
+    $('message').textContent = message;
+    $('message').classList.toggle('error', isError);
+  }
+
+  function setRuleMessage(message, isError = false) {
+    $('ruleMessage').textContent = message;
+    $('ruleMessage').classList.toggle('error', isError);
+    $('quickRuleMessage').textContent = message;
+    $('quickRuleMessage').classList.toggle('error', isError);
+  }
+
+  function populateGenreSelect(selectId, genres) {
+    const select = $(selectId);
+    select.replaceChildren();
+    const emptyOption = document.createElement('option');
+    emptyOption.value = '';
+    emptyOption.textContent = '未設定（NULL）';
+    select.appendChild(emptyOption);
+    for (const genre of genres || []) {
+      const option = document.createElement('option');
+      option.value = String(genre.id);
+      option.textContent = `${genre.name}（ID: ${genre.id}）`;
+      select.appendChild(option);
+    }
+  }
+
+  function setGenreSelectValue(selectId, value) {
+    const select = $(selectId);
+    const selectedValue = value === null || value === undefined ? '' : String(value);
+    if (selectedValue && !Array.from(select.options).some(option => option.value === selectedValue)) {
+      const missingOption = document.createElement('option');
+      missingOption.value = selectedValue;
+      missingOption.textContent = `マスタ未登録のID: ${selectedValue}`;
+      select.appendChild(missingOption);
+    }
+    select.value = selectedValue;
+  }
+
+  function updateGenreCodes() {
+    $('sourceGenreCode').textContent = `選択ID: ${$('sourceGenreSelect').value || '未設定'}`;
+    $('requirementGenreCode').textContent = `選択ID: ${$('requirementGenreSelect').value || '未設定'}`;
+  }
+
+  async function loadOptions() {
+    const data = await api('/api/options');
+    $('statusOptions').replaceChildren();
+    for (const status of data.review_statuses || []) {
+      const option = document.createElement('option');
+      option.value = status;
+      $('statusOptions').appendChild(option);
+    }
+    populateGenreSelect('sourceGenreSelect', data.source_genres);
+    populateGenreSelect('requirementGenreSelect', data.requirement_genres);
+    populateCompletedFilter('completedRequirementFilter', data.requirement_genres);
+    populateCompletedFilter('completedSourceFilter', data.source_genres);
+    updateGenreCodes();
+  }
+
+  function populateCompletedFilter(selectId, genres) {
+    const select = $(selectId);
+    const previous = select.value;
+    select.replaceChildren(new Option('すべて', 'all'), new Option('未設定', '__NULL__'));
+    for (const genre of genres || []) {
+      select.appendChild(new Option(`${genre.name}（ID: ${genre.id}）`, String(genre.id)));
+    }
+    if (Array.from(select.options).some(option => option.value === previous)) select.value = previous;
+  }
+
+  async function loadCompleted() {
+    const params = new URLSearchParams({
+      malicious_label: $('completedMaliciousFilter').value,
+      requirement_genre_id: $('completedRequirementFilter').value,
+      source_genre_id: $('completedSourceFilter').value,
+    });
+    const data = await api(`/api/completed?${params.toString()}`);
+    renderCompleted(data.records || []);
+  }
+
+  function renderCompleted(records) {
+    const list = $('recordList');
+    list.replaceChildren();
+    records = records.filter(record => record.sequence_no !== null && record.sequence_no !== undefined);
+    $('totalCount').textContent = `${records.length}件`;
+    if (!records.length) {
+      const empty = document.createElement('div');
+      empty.className = 'completed-empty';
+      empty.textContent = '登録済みメールはここに表示されます。クリックすると再編集できます。';
+      list.appendChild(empty);
+      return;
+    }
+
+    for (const record of records) {
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'completed-item';
+      item.classList.toggle('active', currentRecord && String(currentRecord.processed_id) === String(record.processed_id));
+      item.addEventListener('click', () => loadPastRecord(record.processed_id));
+      const top = document.createElement('div');
+      top.className = 'completed-topline';
+      const number = document.createElement('span');
+      number.className = 'completed-number';
+      number.textContent = `編集順 #${record.sequence_no}`;
+      const status = maliciousLabel(record.malicious_label);
+      const classification = makeTag(status.text, status.css);
+      classification.classList.add('completed-classification');
+      const id = document.createElement('span');
+      id.className = 'completed-id';
+      id.textContent = `処理ID: ${record.processed_id}`;
+      top.append(number, classification, id);
+      const subject = document.createElement('div');
+      subject.className = 'completed-subject';
+      subject.textContent = record.processed_subject || record.subject || '（件名なし）';
+      subject.title = subject.textContent;
+      const genre = document.createElement('div');
+      genre.className = 'completed-genre';
+      genre.textContent = `要件: ${record.requirement_genre_name || '未設定'} ／ 送信元: ${record.source_genre_name || '未設定'}`;
+      item.append(top, subject, genre);
+      list.appendChild(item);
+    }
+    requestAnimationFrame(() => { list.scrollLeft = list.scrollWidth; });
+  }
+
+  async function loadNext() {
+    $('emptyState').hidden = false;
+    $('emptyState').textContent = 'メールを準備しています...';
+    $('editor').hidden = true;
+    currentRecord = null;
+    const filter = $('drawMaliciousFilter').value;
+    const data = await api(`/api/next?malicious_label=${encodeURIComponent(filter)}`);
+    if (!data.record) {
+      pendingRecord = null;
+      $('returnCurrentButton').hidden = true;
+      $('selectionSummary').textContent = '未編集メールはありません。';
+      showEmpty('すべての対象メールの編集が完了しました。');
+      return false;
+    }
+    const group = data.selected_genre;
+    const filterLabel = filter === '1' ? '悪性メール' : filter === '0' ? '良性メール' : '悪性・良性メール';
+    $('selectionSummary').textContent =
+      `抽選対象：${filterLabel}｜残り ${data.remaining} 件｜今回の要件ジャンル：${group.name}（OK済み ${group.completed_count} 件／未編集 ${group.remaining_count} 件）。` +
+      '同数のジャンルが複数ある場合は、その中からランダムに選びます。次回抽選の種類は上の設定で変更できます。';
+    pendingRecord = data.record;
+    pendingDraft = null;
+    selectRecord(data.record);
+    return true;
+  }
+
+  function showEmpty(message) {
+    $('editor').hidden = true;
+    $('emptyState').hidden = false;
+    $('emptyState').textContent = message;
+    currentRecord = null;
+    renderRules();
+  }
+
+  function selectRecord(record) {
+    currentRecord = record;
+    $('emptyState').hidden = true;
+    $('editor').hidden = false;
+    $('recordTitle').textContent = `処理済みメール ID: ${record.processed_id}`;
+    const isCompleted = Boolean(record.completed_sequence_no);
+    $('recordSubtitle').textContent = isCompleted
+      ? `過去にOK済み（編集順 #${record.completed_sequence_no}）。再編集後は既存データを上書きします。`
+      : '元メールと加工後メールを比較します。編集内容とジャンルを確認し、OKを押すと保存して次のメールへ進みます。';
+    $('saveButton').textContent = isCompleted ? '変更を保存' : 'OK（保存して次へ）';
+    $('returnCurrentButton').hidden = !isCompleted || !pendingRecord;
+
+
+    const label = maliciousLabel(record.malicious_label);
+    $('maliciousBadge').textContent = label.text;
+    $('maliciousBadge').className = `meta-value ${label.css}`.trim();
+    $('maliciousRaw').textContent = `ラベル値: ${label.raw || '未設定'}`;
+
+    setGenreSelectValue('sourceGenreSelect', record.source_genre_id);
+    setGenreSelectValue('requirementGenreSelect', record.requirement_genre_id);
+    updateGenreCodes();
+    $('genreChangeHint').hidden = true;
+
+    $('originalSubject').value = asText(record.subject);
+    $('processedSubject').value = record.processed_subject === null || record.processed_subject === undefined
+      ? asText(record.subject) : asText(record.processed_subject);
+    $('originalBody').value = asText(record.body);
+    $('processedBody').value = asText(record.processed_body);
+    $('reviewStatus').value = asText(record.review_status) || 'ok';
+    $('comment').value = asText(record.comment);
+    $('originalBody').scrollTop = 0;
+    $('processedBody').scrollTop = 0;
+    setMessage('');
+    renderRules();
+  }
+
+  function capturePendingDraft() {
+    if (!currentRecord || currentRecord.completed_sequence_no) return null;
+    return {
+      source_genre_id: $('sourceGenreSelect').value,
+      requirement_genre_id: $('requirementGenreSelect').value,
+      processed_subject: $('processedSubject').value,
+      processed_body: $('processedBody').value,
+      review_status: $('reviewStatus').value,
+      comment: $('comment').value,
+    };
+  }
+
+  function restorePendingDraft(draft) {
+    if (!draft) return;
+    setGenreSelectValue('sourceGenreSelect', draft.source_genre_id);
+    setGenreSelectValue('requirementGenreSelect', draft.requirement_genre_id);
+    $('processedSubject').value = draft.processed_subject;
+    $('processedBody').value = draft.processed_body;
+    $('reviewStatus').value = draft.review_status;
+    $('comment').value = draft.comment;
+    updateGenreCodes();
+  }
+
+  async function loadPastRecord(processedId) {
+    try {
+      const draft = capturePendingDraft();
+      if (draft) pendingDraft = draft;
+      $('emptyState').hidden = false;
+      $('emptyState').textContent = '過去メールを読み込んでいます...';
+      $('editor').hidden = true;
+      const data = await api(`/api/record/${encodeURIComponent(processedId)}`);
+      selectRecord(data.record);
+      setMessage('過去のメールを再編集できます。保存すると既存データが更新されます。');
+    } catch (error) {
+      showEmpty(`過去メールを読み込めませんでした: ${error.message}`);
+    }
+  }
+
+  async function saveCurrent() {
+    if (!currentRecord || saving) return;
+    saving = true;
+    $('saveButton').disabled = true;
+    setMessage('保存中...');
+
+    const currentId = String(currentRecord.processed_id);
+    const payload = {
+      source_genre_id: $('sourceGenreSelect').value,
+      requirement_genre_id: $('requirementGenreSelect').value,
+      processed_subject: $('processedSubject').value,
+      processed_body: $('processedBody').value,
+      review_status: $('reviewStatus').value.trim() || 'ok',
+      comment: $('comment').value,
+    };
+
+    try {
+      const saved = await api(`/api/records/${encodeURIComponent(currentId)}`, {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      });
+      const wasCompleted = Boolean(currentRecord && currentRecord.completed_sequence_no);
+      currentRecord = null;
+      await loadCompleted();
+      if (wasCompleted) {
+        await loadPastRecord(currentId);
+        setMessage(`処理ID ${currentId} の変更を保存しました。編集中のメールはそのまま保持されています。`);
+      } else {
+        pendingRecord = null;
+        pendingDraft = null;
+        const hasNext = await loadNext();
+        if (hasNext) setMessage(`処理ID ${currentId} をOKとして保存しました（編集順 #${saved.sequence_no}）。`);
+      }
+    } catch (error) {
+      if (currentRecord && String(currentRecord.processed_id) === currentId) {
+        setMessage(`保存できませんでした: ${error.message}`, true);
+      } else {
+        showEmpty(`メールの保存は完了しましたが、次の画面を読み込めませんでした。再読み込みしてください。詳細: ${error.message}`);
+      }
+    } finally {
+      saving = false;
+      $('saveButton').disabled = false;
+    }
+  }
+
+  const PLACEHOLDER_TOKENS = [
+    '<__COMPANY__>', '<__PRODUCT__>', '<__URL__>', '<__DATETIME__>',
+    '<__PERSON__>', '<__COMPANY_WITH_AVOIDANCE__>',
+    '<__PRODUCT_WITH_AVOIDANCE__>', '<__LOCATION__>',
+  ];
+  let lastTokenTarget = $('processedBody');
+
+  function insertToken(target, token) {
+    if (!target || !['processedSubject', 'processedBody'].includes(target.id)) {
+      target = lastTokenTarget || $('processedBody');
+    }
+    target.focus();
+    const start = Number.isInteger(target.selectionStart) ? target.selectionStart : target.value.length;
+    const end = Number.isInteger(target.selectionEnd) ? target.selectionEnd : start;
+    if (typeof target.setRangeText === 'function') target.setRangeText(token, start, end, 'end');
+    else target.value = target.value.slice(0, start) + token + target.value.slice(end);
+    lastTokenTarget = target;
+    target.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  for (const fieldId of ['processedSubject', 'processedBody']) {
+    $(fieldId).addEventListener('focus', event => { lastTokenTarget = event.currentTarget; });
+  }
+
+  document.addEventListener('keydown', event => {
+    if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return;
+    const match = /^Digit([1-8])$/.exec(event.code);
+    if (!match) return;
+    const active = document.activeElement;
+    if (!active || !['processedSubject', 'processedBody'].includes(active.id)) return;
+    event.preventDefault();
+    insertToken(active, PLACEHOLDER_TOKENS[Number(match[1]) - 1]);
+  });
+
+  document.querySelectorAll('.token-button').forEach(button => {
+    button.addEventListener('click', () => {
+      const index = Number(button.dataset.tokenIndex);
+      if (Number.isInteger(index) && PLACEHOLDER_TOKENS[index]) insertToken(lastTokenTarget, PLACEHOLDER_TOKENS[index]);
+    });
+  });
+
+  function targetLabel(target) {
+    return target === 'subject' ? '加工後件名'
+      : target === 'both' ? '加工後件名・本文' : '加工後本文';
+  }
+
+  async function loadRules() {
+    const data = await api('/api/rules');
+    replacementRules = data.rules || [];
+    renderRules();
+  }
+
+  function renderQuickRules() {
+    const list = $('quickRuleList');
+    list.replaceChildren();
+    if (!replacementRules.length) {
+      const empty = document.createElement('div');
+      empty.className = 'quick-rule-empty';
+      empty.textContent = '登録済みルールはありません。ページ内の「よくある修正ルール」から登録できます。';
+      list.appendChild(empty);
+      return;
+    }
+    for (const rule of replacementRules) {
+      const item = document.createElement('div');
+      item.className = 'quick-rule-item';
+      const info = document.createElement('div');
+      info.className = 'quick-rule-info';
+      const name = document.createElement('span');
+      name.className = 'quick-rule-name';
+      name.textContent = rule.name;
+      name.title = rule.name;
+      const meta = document.createElement('span');
+      meta.className = 'quick-rule-meta';
+      meta.textContent = `${rule.mode === 'regex' ? '正規表現' : 'フレーズ'} / ${targetLabel(rule.target)}`;
+      info.append(name, meta);
+      const apply = document.createElement('button');
+      apply.type = 'button';
+      apply.className = 'quick-rule-apply';
+      apply.textContent = '適用';
+      apply.disabled = !currentRecord;
+      apply.title = currentRecord ? `「${rule.name}」を現在のメールに適用` : '編集対象がありません';
+      apply.addEventListener('click', () => applyReplacementRule(rule));
+      item.append(info, apply);
+      list.appendChild(item);
+    }
+  }
+
+  function renderRules() {
+    const list = $('ruleList');
+    list.replaceChildren();
+    if (!replacementRules.length) {
+      const empty = document.createElement('div');
+      empty.className = 'rule-empty';
+      empty.textContent = '修正ルールはまだ登録されていません。上のフォームから登録してください。';
+      list.appendChild(empty);
+    } else {
+      for (const rule of replacementRules) {
+        const card = document.createElement('div');
+        card.className = 'rule-card';
+        const details = document.createElement('div');
+        const name = document.createElement('span');
+        name.className = 'rule-name';
+        name.textContent = rule.name;
+        const detail = document.createElement('span');
+        detail.className = 'rule-detail';
+        detail.textContent = `${rule.mode === 'regex' ? '正規表現' : 'フレーズ'}：${rule.pattern}\n置換後：${rule.replacement}\n適用先：${targetLabel(rule.target)}`;
+        details.append(name, detail);
+        const actions = document.createElement('div');
+        actions.className = 'rule-card-actions';
+        const apply = document.createElement('button');
+        apply.type = 'button';
+        apply.className = 'rule-apply';
+        apply.textContent = '適用';
+        apply.disabled = !currentRecord;
+        apply.addEventListener('click', () => applyReplacementRule(rule));
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'rule-delete';
+        remove.textContent = '削除';
+        remove.addEventListener('click', () => deleteReplacementRule(rule));
+        actions.append(apply, remove);
+        card.append(details, actions);
+        list.appendChild(card);
+      }
+    }
+    renderQuickRules();
+  }
+
+  async function registerReplacementRule() {
+    const payload = {
+      name: $('ruleName').value,
+      mode: $('ruleMode').value,
+      pattern: $('rulePattern').value,
+      replacement: $('ruleReplacement').value,
+      target: $('ruleTarget').value,
+    };
+    $('addRuleButton').disabled = true;
+    setRuleMessage('登録中...');
+    try {
+      await api('/api/rules', { method: 'POST', body: JSON.stringify(payload) });
+      $('ruleName').value = '';
+      $('rulePattern').value = '';
+      $('ruleReplacement').value = '';
+      await loadRules();
+      setRuleMessage('修正ルールを登録しました。次回起動後も利用できます。');
+    } catch (error) {
+      setRuleMessage(`登録できませんでした: ${error.message}`, true);
+    } finally {
+      $('addRuleButton').disabled = false;
+    }
+  }
+
+  async function applyReplacementRule(rule) {
+    if (!currentRecord) {
+      setRuleMessage('編集対象のメールがありません。', true);
+      return;
+    }
+    const buttons = Array.from(document.querySelectorAll('.rule-apply, .quick-rule-apply'));
+    buttons.forEach(button => { button.disabled = true; });
+    setRuleMessage(`「${rule.name}」を適用中...`);
+    try {
+      const result = await api(`/api/rules/${encodeURIComponent(rule.id)}/apply`, {
+        method: 'POST',
+        body: JSON.stringify({
+          processed_subject: $('processedSubject').value,
+          processed_body: $('processedBody').value,
+        }),
+      });
+      $('processedSubject').value = result.processed_subject;
+      $('processedBody').value = result.processed_body;
+      const subjectCount = Number(result.subject_count || 0);
+      const bodyCount = Number(result.body_count || 0);
+      const total = subjectCount + bodyCount;
+      setRuleMessage(total
+        ? `「${rule.name}」を適用しました（件名 ${subjectCount} 箇所／本文 ${bodyCount} 箇所）。保存するには「OK（保存して次へ）」を押してください。`
+        : `「${rule.name}」に一致する箇所はありませんでした。`);
+    } catch (error) {
+      setRuleMessage(`適用できませんでした: ${error.message}`, true);
+    } finally {
+      buttons.forEach(button => { button.disabled = !currentRecord; });
+    }
+  }
+
+  async function deleteReplacementRule(rule) {
+    if (!window.confirm(`修正ルール「${rule.name}」を削除しますか？`)) return;
+    try {
+      await api(`/api/rules/${encodeURIComponent(rule.id)}`, { method: 'DELETE' });
+      await loadRules();
+      setRuleMessage(`「${rule.name}」を削除しました。`);
+    } catch (error) {
+      setRuleMessage(`削除できませんでした: ${error.message}`, true);
+    }
+  }
+
+  $('hideQuickRuleDock').addEventListener('click', () => setQuickRuleDockVisible(false));
+  $('showQuickRuleDock').addEventListener('click', () => setQuickRuleDockVisible(true));
+  initializeQuickRuleDockVisibility();
+
+  $('sourceGenreSelect').addEventListener('change', updateGenreCodes);
+  $('requirementGenreSelect').addEventListener('change', () => {
+    updateGenreCodes();
+    $('genreChangeHint').hidden = false;
+  });
+  $('saveButton').addEventListener('click', saveCurrent);
+  for (const filterId of ['completedMaliciousFilter', 'completedRequirementFilter', 'completedSourceFilter']) {
+    $(filterId).addEventListener('change', () => {
+      loadCompleted().catch(error => setMessage(`一覧を絞り込めませんでした: ${error.message}`, true));
+    });
+  }
+  $('returnCurrentButton').addEventListener('click', () => {
+    if (!pendingRecord) return;
+    selectRecord(pendingRecord);
+    restorePendingDraft(pendingDraft);
+    setMessage('現在選択中のメールに戻りました。未保存の編集内容も保持されています。');
+  });
+  $('addRuleButton').addEventListener('click', registerReplacementRule);
+
+  async function initialize() {
+    try {
+      await loadOptions();
+      await loadRules();
+      await loadCompleted();
+      await loadNext();
+    } catch (error) {
+      showEmpty(`初期データを読み込めませんでした: ${error.message}`);
+      $('selectionSummary').textContent = `読み込みエラー: ${error.message}`;
+    }
+  }
+
+  initialize();
+</script>
+</body>
+</html>
