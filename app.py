@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 import sqlite3
+import uuid
 from contextlib import closing
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,7 +14,9 @@ from urllib.parse import parse_qs, urlparse
 
 APP_DIR = Path(__file__).resolve().parent
 HTML_PATH = APP_DIR / "templates" / "index.html"
+RULES_PATH = APP_DIR / "replacement_rules.json"
 REVIEWED_BY = 4  # 自分の作業番号を入れる
+MAX_REQUEST_BYTES = 20 * 1024 * 1024
 
 RECORDS_SQL = """
 SELECT
@@ -56,6 +59,13 @@ REQUIRED_SCHEMA = {
     },
 }
 
+FILTER_COLUMNS = {
+    "source_genre_id": "m.source_genre_id",
+    "requirement_genre_id": "m.requirement_genre_id",
+    "review_status": "r.review_status",
+    "malicious_label": "m.malicious_label",
+}
+
 
 def connect_db(db_path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), timeout=10)
@@ -84,7 +94,6 @@ def row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def parse_optional_genre_id(value: Any, field_name: str) -> int | None:
-    """空欄はNULL、それ以外は整数のジャンルIDとして検証する。"""
     if value is None or value == "":
         return None
     if isinstance(value, bool):
@@ -98,8 +107,87 @@ def parse_optional_genre_id(value: Any, field_name: str) -> int | None:
     return number
 
 
+def read_json_body(handler: BaseHTTPRequestHandler) -> dict[str, Any]:
+    try:
+        content_length = int(handler.headers.get("Content-Length", "0"))
+        if content_length <= 0 or content_length > MAX_REQUEST_BYTES:
+            raise ValueError("リクエストサイズが不正です。")
+        data = json.loads(handler.rfile.read(content_length).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError("JSONデータを読み取れませんでした。") from exc
+    if not isinstance(data, dict):
+        raise ValueError("送信データの形式が正しくありません。")
+    return data
+
+
+def load_replacement_rules() -> list[dict[str, Any]]:
+    if not RULES_PATH.exists():
+        return []
+    try:
+        data = json.loads(RULES_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"修正ルールファイルを読み込めません: {exc}") from exc
+    if not isinstance(data, list):
+        raise RuntimeError("修正ルールファイルの形式が正しくありません。")
+    return [item for item in data if isinstance(item, dict)]
+
+
+def save_replacement_rules(rules: list[dict[str, Any]]) -> None:
+    temporary = RULES_PATH.with_suffix(".json.tmp")
+    temporary.write_text(
+        json.dumps(rules, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    temporary.replace(RULES_PATH)
+
+
+def validate_rule(data: dict[str, Any]) -> dict[str, str]:
+    name = data.get("name", "")
+    mode = data.get("mode", "phrase")
+    pattern = data.get("pattern", "")
+    replacement = data.get("replacement", "")
+    target = data.get("target", "body")
+
+    if not isinstance(name, str) or not name.strip() or len(name) > 100:
+        raise ValueError("ルール名は1〜100文字で入力してください。")
+    if mode not in {"phrase", "regex"}:
+        raise ValueError("一致方法はフレーズまたは正規表現を指定してください。")
+    if not isinstance(pattern, str) or not pattern or len(pattern) > 2000:
+        raise ValueError("検索フレーズ／正規表現は1〜2000文字で入力してください。")
+    if not isinstance(replacement, str) or len(replacement) > 10000:
+        raise ValueError("置換後の文字列は10000文字以内で入力してください。")
+    if target not in {"subject", "body", "both"}:
+        raise ValueError("適用先は件名・本文・両方から選択してください。")
+
+    if mode == "regex":
+        try:
+            re.compile(pattern)
+        except re.error as exc:
+            raise ValueError(f"正規表現に誤りがあります: {exc}") from exc
+
+        # 誤操作による極端な処理負荷を避けるため、典型的なネスト量指定を警告的に拒否。
+        risky_patterns = [r"\([^)]*[+*][^)]*\)[+*{]", r"\([^)]*\|[^)]*\)[+*{]"]
+        if any(re.search(risky, pattern) for risky in risky_patterns):
+            raise ValueError("繰り返しの中に繰り返し／選択肢を含む正規表現は登録できません。パターンを簡潔にしてください。")
+
+    return {
+        "name": name.strip(),
+        "mode": mode,
+        "pattern": pattern,
+        "replacement": replacement,
+        "target": target,
+    }
+
+
+def apply_rule_to_text(rule: dict[str, Any], text: str) -> tuple[str, int]:
+    if rule["mode"] == "phrase":
+        count = text.count(rule["pattern"])
+        return text.replace(rule["pattern"], rule["replacement"]), count
+    compiled = re.compile(rule["pattern"])
+    return compiled.subn(rule["replacement"], text)
+
+
 class MailReviewHandler(BaseHTTPRequestHandler):
-    server_version = "MailReviewLocal/1.0"
+    server_version = "MailReviewLocal/1.1"
 
     @property
     def db_path(self) -> Path:
@@ -130,11 +218,13 @@ class MailReviewHandler(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             return
 
-        params = parse_qs(parsed.query)
+        params = parse_qs(parsed.query, keep_blank_values=True)
         if parsed.path == "/api/records":
             self.handle_get_records(params)
         elif parsed.path == "/api/options":
             self.handle_get_options()
+        elif parsed.path == "/api/rules":
+            self.handle_get_rules()
         else:
             self.send_json({"error": "Not found"}, 404)
 
@@ -156,19 +246,42 @@ class MailReviewHandler(BaseHTTPRequestHandler):
                 self.send_json({"error": "表示対象IDの指定が正しくありません。"}, 400)
                 return
 
-        where_sql = ""
+        where_clauses: list[str] = []
         query_params: list[Any] = []
+
         if keyword:
             like = f"%{keyword}%"
-            where_sql = """
-            WHERE
+            where_clauses.append("""(
                 CAST(pm.processed_id AS TEXT) LIKE ?
                 OR COALESCE(m.subject, '') LIKE ?
                 OR COALESCE(pm.processed_subject, '') LIKE ?
                 OR COALESCE(m.body, '') LIKE ?
                 OR COALESCE(pm.processed_body, '') LIKE ?
-            """
+            )""")
             query_params.extend([like, like, like, like, like])
+
+        # ID項目と文字列項目を区別して比較し、NULL選択は空欄も含める。
+        for parameter_name, column_name in FILTER_COLUMNS.items():
+            raw_values = params.get(parameter_name, [])
+            if not raw_values:
+                continue
+            value = raw_values[-1].strip()
+            if value == "":
+                continue
+            if value == "__NULL__":
+                where_clauses.append(
+                    f"({column_name} IS NULL OR TRIM(CAST({column_name} AS TEXT)) = '')"
+                )
+            else:
+                # malicious_label は INTEGER / TEXT のどちらで保存されていても
+                # 余分な空白を無視して 0 / 1 を正しく比較できるようにする。
+                if parameter_name == "malicious_label":
+                    where_clauses.append(f"TRIM(CAST({column_name} AS TEXT)) = ?")
+                else:
+                    where_clauses.append(f"CAST({column_name} AS TEXT) = ?")
+                query_params.append(value)
+
+        where_sql = " WHERE " + " AND ".join(where_clauses) if where_clauses else ""
 
         try:
             with closing(connect_db(self.db_path)) as conn:
@@ -177,26 +290,32 @@ class MailReviewHandler(BaseHTTPRequestHandler):
                 if focus_id is not None:
                     position_sql = (
                         "SELECT COUNT(*) FROM (" + RECORDS_SQL + where_sql
-                        + ") AS records WHERE processed_id < ?"
+                        + ") AS filtered_records WHERE processed_id < ?"
                     )
                     position = conn.execute(
                         position_sql, [*query_params, focus_id]
                     ).fetchone()[0]
                     page = max(1, int(position) // page_size + 1)
 
-                count_sql = "SELECT COUNT(*) FROM (" + RECORDS_SQL + where_sql + ") AS records"
+                count_sql = "SELECT COUNT(*) FROM (" + RECORDS_SQL + where_sql + ") AS filtered_records"
                 total = conn.execute(count_sql, query_params).fetchone()[0]
                 sql = RECORDS_SQL + where_sql + " ORDER BY pm.processed_id LIMIT ? OFFSET ?"
                 rows = conn.execute(
                     sql, [*query_params, page_size, (page - 1) * page_size]
                 ).fetchall()
 
+            applied_filters = {
+                key: params[key][-1]
+                for key in FILTER_COLUMNS
+                if key in params and params[key][-1] != ""
+            }
             self.send_json({
                 "records": [row_to_dict(row) for row in rows],
                 "page": page,
                 "page_size": page_size,
                 "total": total,
                 "total_pages": max(1, (total + page_size - 1) // page_size),
+                "applied_filters": applied_filters,
             })
         except (sqlite3.Error, RuntimeError) as exc:
             self.send_json({"error": str(exc)}, 500)
@@ -208,7 +327,7 @@ class MailReviewHandler(BaseHTTPRequestHandler):
                 status_rows = conn.execute(
                     """SELECT DISTINCT review_status
                        FROM reviews
-                       WHERE review_status IS NOT NULL AND review_status != ''
+                       WHERE review_status IS NOT NULL AND TRIM(review_status) != ''
                        ORDER BY review_status"""
                 ).fetchall()
                 source_rows = conn.execute(
@@ -219,12 +338,133 @@ class MailReviewHandler(BaseHTTPRequestHandler):
                     """SELECT requirement_genre_id AS id, requirement_genre_name AS name
                        FROM requirement_genres ORDER BY requirement_genre_id"""
                 ).fetchall()
+                label_rows = conn.execute(
+                    """SELECT DISTINCT malicious_label
+                       FROM mails
+                       WHERE malicious_label IS NOT NULL
+                       ORDER BY CAST(malicious_label AS TEXT)"""
+                ).fetchall()
+
+                # マスタ未登録IDがメール表に存在する場合も絞り込み候補に含める。
+                source_known = {str(row["id"]) for row in source_rows}
+                source_extra = conn.execute(
+                    """SELECT DISTINCT source_genre_id AS id
+                       FROM mails WHERE source_genre_id IS NOT NULL
+                       ORDER BY CAST(source_genre_id AS TEXT)"""
+                ).fetchall()
+                requirement_known = {str(row["id"]) for row in requirement_rows}
+                requirement_extra = conn.execute(
+                    """SELECT DISTINCT requirement_genre_id AS id
+                       FROM mails WHERE requirement_genre_id IS NOT NULL
+                       ORDER BY CAST(requirement_genre_id AS TEXT)"""
+                ).fetchall()
+
+            source_options = [row_to_dict(row) for row in source_rows]
+            for row in source_extra:
+                if str(row["id"]) not in source_known:
+                    source_options.append({"id": row["id"], "name": "マスタ未登録"})
+            requirement_options = [row_to_dict(row) for row in requirement_rows]
+            for row in requirement_extra:
+                if str(row["id"]) not in requirement_known:
+                    requirement_options.append({"id": row["id"], "name": "マスタ未登録"})
+
+            # 通常の 0 / 1 はDB内にその値がまだなくても常に選択肢へ表示する。
+            # 0=正常メール、1=悪性（迷惑）メール。その他の値も必要に応じて残す。
+            malicious_label_options: list[str] = ["0", "1"]
+            for row in label_rows:
+                value = str(row[0]).strip()
+                if value and value not in malicious_label_options:
+                    malicious_label_options.append(value)
+
             self.send_json({
                 "review_statuses": [row[0] for row in status_rows],
-                "source_genres": [row_to_dict(row) for row in source_rows],
-                "requirement_genres": [row_to_dict(row) for row in requirement_rows],
+                "source_genres": source_options,
+                "requirement_genres": requirement_options,
+                "malicious_labels": malicious_label_options,
             })
         except (sqlite3.Error, RuntimeError) as exc:
+            self.send_json({"error": str(exc)}, 500)
+
+    def handle_get_rules(self) -> None:
+        try:
+            self.send_json({"rules": load_replacement_rules()})
+        except RuntimeError as exc:
+            self.send_json({"error": str(exc)}, 500)
+
+    def do_POST(self) -> None:
+        path = urlparse(self.path).path
+        try:
+            data = read_json_body(self)
+        except ValueError as exc:
+            self.send_json({"error": str(exc)}, 400)
+            return
+
+        if path == "/api/rules":
+            self.handle_create_rule(data)
+            return
+
+        apply_match = re.fullmatch(r"/api/rules/([a-f0-9]{12})/apply", path)
+        if apply_match:
+            self.handle_apply_rule(apply_match.group(1), data)
+            return
+
+        self.send_json({"error": "Not found"}, 404)
+
+    def handle_create_rule(self, data: dict[str, Any]) -> None:
+        try:
+            rule_fields = validate_rule(data)
+            rules = load_replacement_rules()
+            rule = {"id": uuid.uuid4().hex[:12], **rule_fields}
+            rules.append(rule)
+            save_replacement_rules(rules)
+            self.send_json({"message": "修正ルールを登録しました。", "rule": rule}, 201)
+        except (ValueError, OSError, RuntimeError) as exc:
+            self.send_json({"error": str(exc)}, 400)
+
+    def handle_apply_rule(self, rule_id: str, data: dict[str, Any]) -> None:
+        subject = data.get("processed_subject", "")
+        body = data.get("processed_body", "")
+        if not isinstance(subject, str) or not isinstance(body, str):
+            self.send_json({"error": "加工後件名・加工後本文は文字列で指定してください。"}, 400)
+            return
+        try:
+            rules = load_replacement_rules()
+            rule = next((item for item in rules if item.get("id") == rule_id), None)
+            if rule is None:
+                self.send_json({"error": "修正ルールが見つかりません。再読み込みしてください。"}, 404)
+                return
+
+            subject_count = 0
+            body_count = 0
+            if rule["target"] in {"subject", "both"}:
+                subject, subject_count = apply_rule_to_text(rule, subject)
+            if rule["target"] in {"body", "both"}:
+                body, body_count = apply_rule_to_text(rule, body)
+
+            self.send_json({
+                "processed_subject": subject,
+                "processed_body": body,
+                "subject_count": subject_count,
+                "body_count": body_count,
+            })
+        except (re.error, KeyError, TypeError, RuntimeError) as exc:
+            self.send_json({"error": f"修正ルールを適用できません: {exc}"}, 400)
+
+    def do_DELETE(self) -> None:
+        match = re.fullmatch(r"/api/rules/([a-f0-9]{12})", urlparse(self.path).path)
+        if not match:
+            self.send_json({"error": "Not found"}, 404)
+            return
+        rule_id = match.group(1)
+        try:
+            rules = load_replacement_rules()
+            new_rules = [item for item in rules if item.get("id") != rule_id]
+            if len(new_rules) == len(rules):
+                self.send_json({"error": "修正ルールが見つかりません。"}, 404)
+                return
+            save_replacement_rules(new_rules)
+            self.send_json({"message": "修正ルールを削除しました。"})
+        except (OSError, RuntimeError) as exc:
             self.send_json({"error": str(exc)}, 500)
 
     def do_PUT(self) -> None:
@@ -235,38 +475,22 @@ class MailReviewHandler(BaseHTTPRequestHandler):
         processed_id = int(match.group(1))
 
         try:
-            content_length = int(self.headers.get("Content-Length", "0"))
-            if content_length <= 0 or content_length > 20 * 1024 * 1024:
-                self.send_json({"error": "リクエストサイズが不正です。"}, 400)
-                return
-            data = json.loads(self.rfile.read(content_length).decode("utf-8"))
-        except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
-            self.send_json({"error": "JSONデータを読み取れませんでした。"}, 400)
-            return
-
-        if not isinstance(data, dict):
-            self.send_json({"error": "保存データの形式が正しくありません。"}, 400)
+            data = read_json_body(self)
+        except ValueError as exc:
+            self.send_json({"error": str(exc)}, 400)
             return
 
         try:
-            source_genre_id = parse_optional_genre_id(
-                data.get("source_genre_id"), "取得元ジャンルID"
-            )
-            requirement_genre_id = parse_optional_genre_id(
-                data.get("requirement_genre_id"), "要件ジャンルID"
-            )
+            source_genre_id = parse_optional_genre_id(data.get("source_genre_id"), "取得元ジャンルID")
+            requirement_genre_id = parse_optional_genre_id(data.get("requirement_genre_id"), "要件ジャンルID")
         except ValueError as exc:
             self.send_json({"error": str(exc)}, 400)
             return
 
         processed_subject = data.get("processed_subject")
-        if not isinstance(processed_subject, str):
-            self.send_json({"error": "加工後件名は文字列で指定してください。"}, 400)
-            return
-
         processed_body = data.get("processed_body")
-        if not isinstance(processed_body, str):
-            self.send_json({"error": "加工後本文は文字列で指定してください。"}, 400)
+        if not isinstance(processed_subject, str) or not isinstance(processed_body, str):
+            self.send_json({"error": "加工後件名・加工後本文は文字列で指定してください。"}, 400)
             return
 
         review_status = data.get("review_status")
@@ -274,7 +498,6 @@ class MailReviewHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "確認状況は文字列で指定してください。"}, 400)
             return
         review_status = review_status.strip() if review_status else None
-
         comment = data.get("comment", "")
         if not isinstance(comment, str):
             self.send_json({"error": "コメントは文字列で指定してください。"}, 400)
@@ -285,37 +508,30 @@ class MailReviewHandler(BaseHTTPRequestHandler):
             conn = connect_db(self.db_path)
             check_schema(conn)
             conn.execute("BEGIN IMMEDIATE")
-
             record = conn.execute(
-                "SELECT mail_id FROM processed_mails WHERE processed_id = ?",
-                (processed_id,),
+                "SELECT mail_id FROM processed_mails WHERE processed_id = ?", (processed_id,)
             ).fetchone()
             if not record:
                 conn.rollback()
                 self.send_json({"error": "指定された処理済みメールが見つかりません。"}, 404)
                 return
-
             mail_id = record["mail_id"]
             if mail_id is None:
                 conn.rollback()
                 self.send_json({"error": "処理済みメールに対応するmail_idがありません。"}, 409)
                 return
 
-            # 指定されたジャンルIDがマスタに存在することを確認する。
             if source_genre_id is not None:
                 exists = conn.execute(
-                    "SELECT 1 FROM source_genres WHERE source_genre_id = ?",
-                    (source_genre_id,),
+                    "SELECT 1 FROM source_genres WHERE source_genre_id = ?", (source_genre_id,)
                 ).fetchone()
                 if not exists:
                     conn.rollback()
                     self.send_json({"error": f"取得元ジャンルID {source_genre_id} はマスタに存在しません。"}, 400)
                     return
-
             if requirement_genre_id is not None:
                 exists = conn.execute(
-                    "SELECT 1 FROM requirement_genres WHERE requirement_genre_id = ?",
-                    (requirement_genre_id,),
+                    "SELECT 1 FROM requirement_genres WHERE requirement_genre_id = ?", (requirement_genre_id,)
                 ).fetchone()
                 if not exists:
                     conn.rollback()
@@ -323,9 +539,7 @@ class MailReviewHandler(BaseHTTPRequestHandler):
                     return
 
             update_mail = conn.execute(
-                """UPDATE mails
-                   SET source_genre_id = ?, requirement_genre_id = ?
-                   WHERE mail_id = ?""",
+                "UPDATE mails SET source_genre_id = ?, requirement_genre_id = ? WHERE mail_id = ?",
                 (source_genre_id, requirement_genre_id, mail_id),
             )
             if update_mail.rowcount == 0:
@@ -342,8 +556,7 @@ class MailReviewHandler(BaseHTTPRequestHandler):
 
             now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             review_exists = conn.execute(
-                "SELECT 1 FROM reviews WHERE processed_id = ? LIMIT 1",
-                (processed_id,),
+                "SELECT 1 FROM reviews WHERE processed_id = ? LIMIT 1", (processed_id,)
             ).fetchone()
             if review_exists:
                 conn.execute(
@@ -373,7 +586,7 @@ class MailReviewHandler(BaseHTTPRequestHandler):
                 conn.close()
 
     def log_message(self, format: str, *args: Any) -> None:
-        # アクセスログは端末に表示します。メール本文はログに出しません。
+        # アクセスログは端末に表示します。メール本文や検索語はログに出しません。
         super().log_message(format, *args)
 
 
@@ -389,7 +602,6 @@ def main() -> None:
     db_path = Path(args.db).expanduser().resolve()
     if not db_path.is_file():
         parser.error(f"データベースファイルが見つかりません: {db_path}")
-
     try:
         with closing(connect_db(db_path)) as conn:
             check_schema(conn)
@@ -399,6 +611,7 @@ def main() -> None:
     server = ThreadingHTTPServer((args.host, args.port), MailReviewHandler)
     server.db_path = db_path  # type: ignore[attr-defined]
     print(f"使用DB: {db_path}")
+    print(f"修正ルール保存先: {RULES_PATH}")
     print(f"ブラウザで http://127.0.0.1:{args.port} を開いてください。")
     print("終了するには Ctrl+C を押してください。")
     try:
