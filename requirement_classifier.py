@@ -1,4 +1,4 @@
-"""メールの件名・本文から要件ジャンルIDを返す分類モジュール。
+"""メールの件名・本文から要件ジャンルIDを返す分類モジュール。Version3
 
 使用例:
     from classify_refactored import classify_mail
@@ -54,15 +54,6 @@ FALLBACK_KEYWORD_WEIGHT = 0.3
 # KeyBERTの重要語抽出設定
 KEYWORD_TOP_N = 10
 KEYWORD_DIVERSITY = 0.3
-# KeyBERTがE5でベクトル化する候補語数の上限。
-# 候補を絞ることで、長文メールの重要語抽出を軽量化する。
-KEYWORD_MAX_FEATURES = 200
-KEYWORD_EMBED_BATCH_SIZE = 64
-
-# 意味的類似度の計算設定。
-# 文を個別に処理せず、最大文字数ごとにまとめてベクトル化する。
-SEMANTIC_CHUNK_MAX_CHARS = 250
-SEMANTIC_BATCH_SIZE = 32
 
 # ============================================================================
 # 3. ジャンル定義
@@ -158,6 +149,49 @@ STOPWORDS = {
 # ============================================================================
 # 4. メール本文の前処理
 # ============================================================================
+def remove_urls(text):
+    """正規表現を使用して文章中のURLを除去する。
+
+    対象:
+        https://example.com/
+        http://example.com/
+        www.example.com/
+        example.com/path
+        example.co.jp/?id=123
+
+    URL以外の文章は可能な限り維持する。
+    """
+    if not text:
+        return ""
+
+    url_pattern = re.compile(
+    r"""
+    (?<![@\w])
+    (?:
+        # プロトコル付きURL・www付きURL
+        (?:https?://|ftp://|www\.)
+        [^\s<>"'「」『』（）()\[\]{}]+
+
+        |
+
+        # プロトコルなしのドメイン形式
+        (?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+
+        [a-z]{2,}
+        (?::\d+)?
+        (?:/[^\s<>"'「」『』（）()\[\]{}]*)?
+        (?:\?[^\s<>"'「」『』（）()\[\]{}]*)?
+        (?:\#[^\s<>"'「」『』（）()\[\]{}]*)?
+    )
+    """,
+    re.IGNORECASE | re.VERBOSE
+    )
+
+    text = url_pattern.sub("", text)
+
+    # URL除去によって生じた余分な空白を整理する。
+    text = re.sub(r"[ \t]+", " ", text)
+
+    return text.strip()
 
 def clean_invisible_characters(text):
     """不可視文字や制御文字を除去し、Unicode表記と改行を整える。
@@ -216,58 +250,21 @@ def clean_invisible_characters(text):
 
 
 def split_sentences(text):
-    """メール本文を文単位に分割し、短すぎる文を除外する。"""
+    """メール本文を類似度計算用の文に分割する。
+
+    改行・句点・疑問符・感嘆符を区切りとして扱い、短すぎる文は除外する。
+    """
     if text is None:
         return []
 
-    sentences = re.split(r"[\n\r。！？!?]+", str(text))
+    text = str(text)
+    sentences = re.split(r"[\n\r。！？!?]+", text)
+
     return [
         sentence.strip()
         for sentence in sentences
         if len(sentence.strip()) >= 5
     ]
-
-
-def build_semantic_chunks(text, max_chars=SEMANTIC_CHUNK_MAX_CHARS):
-    """複数の文をまとめ、意味的類似度計算用のチャンクを作る。
-
-    従来は文ごとにE5でベクトル化していたため、短い文が多いメールほど
-    ベクトル化対象が増えていた。ここでは隣接する文を最大 max_chars
-    文字程度にまとめ、E5に渡す入力数を減らす。
-
-    max_charsを超える長い一文は、文字数で分割して処理する。
-    """
-    sentences = split_sentences(text)
-    chunks = []
-    current_parts = []
-    current_length = 0
-
-    def flush():
-        if current_parts:
-            chunks.append("。".join(current_parts))
-            current_parts.clear()
-
-    for sentence in sentences:
-        # 単独で上限を超える文は、先に現在のチャンクを確定して分割する。
-        if len(sentence) > max_chars:
-            flush()
-            for start in range(0, len(sentence), max_chars):
-                part = sentence[start:start + max_chars].strip()
-                if len(part) >= 5:
-                    chunks.append(part)
-            current_length = 0
-            continue
-
-        added_length = len(sentence) + (1 if current_parts else 0)
-        if current_parts and current_length + added_length > max_chars:
-            flush()
-            current_length = 0
-
-        current_parts.append(sentence)
-        current_length += len(sentence) + (1 if len(current_parts) > 1 else 0)
-
-    flush()
-    return chunks
 
 
 # ============================================================================
@@ -428,7 +425,6 @@ class E5KeyBERTBackend(BaseEmbedder):
 
         return self.embedding_model.encode(
             inputs,
-            batch_size=KEYWORD_EMBED_BATCH_SIZE,
             normalize_embeddings=True,
             show_progress_bar=verbose,
         )
@@ -444,7 +440,6 @@ def create_keyword_vectorizer():
         token_pattern=None,
         lowercase=False,
         ngram_range=(1, 2),
-        max_features=KEYWORD_MAX_FEATURES,
     )
 
 
@@ -603,23 +598,28 @@ def classify_requirement(mail):
             分類可能な文章がない場合は None。
 
     Note:
-        3種類のスコアと統合比率は維持するが、処理速度向上のため、
-        意味的類似度は文単位ではなく最大250文字程度のチャンク単位で計算する。
-        また、KeyBERTの候補語数を最大200に制限する。
-        中間スコアやジャンル名は返さない。
+        意味的類似度・特徴語一致度・重要語スコアの計算方法と重みは
+        従来の分類処理を維持する。中間スコアやジャンル名は返さない。
     """
     if not isinstance(mail, dict):
         raise TypeError(
             "mail は {'subject': 件名, 'body': 本文} 形式の辞書で指定してください。"
         )
 
-    # 件名・本文の欠損値や不可視文字を整えて分類対象の文章を作る。
     subject = clean_invisible_characters(mail.get("subject", ""))
     body = clean_invisible_characters(mail.get("body", ""))
-    full_text = subject + "\n" + body
 
-    semantic_chunks = build_semantic_chunks(full_text)
-    if not semantic_chunks:
+    print(f"url除去前の文字数:{len(body)}")
+    # 分類処理に使用する文章からURLを除去する。
+    # 元のmail辞書やデータベースの内容は変更しない。
+    subject = remove_urls(subject)
+    body = remove_urls(body)
+
+    full_text = subject + "\n" + body
+    print(f"url除去後の文字数:{len(body)}")
+
+    sentences = split_sentences(full_text)
+    if not sentences:
         return None
 
     # モデル等は初回だけロードし、以降のメールでは再利用する。
@@ -631,15 +631,12 @@ def classify_requirement(mail):
         keyword_vectorizer,
     ) = _load_classifier_resources()
 
-    # E5のクエリ形式で、複数文をまとめたチャンクを一括ベクトル化する。
-    # チャンク化により、長文メールでもE5に渡す入力数を抑える。
-    queries = ["query: " + chunk for chunk in semantic_chunks]
+    # E5のクエリ形式でメール内の各文をベクトル化する。
+    queries = ["query: " + sentence for sentence in sentences]
     sentence_vectors = model.encode(
         queries,
-        batch_size=SEMANTIC_BATCH_SIZE,
         normalize_embeddings=True,
         convert_to_numpy=True,
-        show_progress_bar=False,
     )
 
     # 特徴語一致度と、KeyBERTによる重要語スコアを計算する。
@@ -654,30 +651,16 @@ def classify_requirement(mail):
         genre_features,
     )
 
-    # 全ジャンルの説明文ベクトルを連結し、類似度行列を一度だけ計算する。
-    # その後、ジャンルごとの範囲に分けて従来と同じ最大類似度を取得する。
-    genre_ids = list(genre_vectors.keys())
-    prototype_counts = [len(genre_vectors[genre_id]) for genre_id in genre_ids]
-    all_prototypes = np.concatenate(
-        [genre_vectors[genre_id] for genre_id in genre_ids],
-        axis=0,
-    )
-    all_similarities = sentence_vectors @ all_prototypes.T
-
     # 各ジャンルについて3種類のスコアを統合する。
     combined_scores = {}
-    start = 0
 
-    for genre_id, prototype_count in zip(genre_ids, prototype_counts):
-        end = start + prototype_count
-        genre_similarities = all_similarities[:, start:end]
-        start = end
+    for genre_id, prototype_vectors in genre_vectors.items():
+        # 各メール文について、最も類似するジャンル説明文との類似度を採用。
+        similarities = sentence_vectors @ prototype_vectors.T
+        sentence_scores = similarities.max(axis=1)
 
-        # 各チャンクについて、最も類似するジャンル説明文との類似度を採用。
-        chunk_scores = genre_similarities.max(axis=1)
-
-        # 意味的類似度は上位3チャンクの平均を使用する。
-        top_scores = np.sort(chunk_scores)[-3:]
+        # 意味的類似度は上位3文の平均を使用する。
+        top_scores = np.sort(sentence_scores)[-3:]
         semantic_score = float(np.mean(top_scores))
         semantic_score = (semantic_score + 1) / 2
 
@@ -702,3 +685,4 @@ def classify_requirement(mail):
 
     # 最も統合スコアが高いジャンルのIDだけを返す。
     return max(combined_scores, key=combined_scores.get)
+

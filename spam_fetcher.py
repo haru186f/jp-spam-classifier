@@ -213,13 +213,20 @@ def iter_list(client: SiteClient, slug: str, start_at: datetime,
 # ---------------------------------------------------------------- 保存
 def _save(conn, mail: dict) -> None:
     """分類して mails に、個人情報・固有名詞を除去して processed_mails に保存する。"""
+    print(f"件名: {mail['subject']}")
+    
     mail["source_genre_id"] = sender_classifier.classify_sender(mail)
+    print("送信元ジャンルの分類が終わりました")
+
     # 見えない文字で単語が分断されるとキーワードに一致しないので、分類にだけ取り除いた文字列を使う
     plain = {
         "subject": INVISIBLE_RE.sub("", mail["subject"] or ""),
         "body": INVISIBLE_RE.sub("", mail["body"]),
     }
+    print(f"要件ジャンルの分類を始めます。")
     mail["requirement_genre_id"] = requirement_classifier.classify_requirement(plain)
+    print(f"要件ジャンルの分類が終わりました。要件:{mail['requirement_genre_id']}")
+
     cleaned = pii_remover.remove_mail(mail)
     db_saver.save_mail(conn, mail, cleaned)
 
@@ -269,7 +276,7 @@ def collect(conn, worker_id: int, genre_id: int, slug: str,
                 if failures_in_a_row >= config.SPAM_MAX_FAILURES:
                     raise SiteError("失敗が続いたので中断します。サイトの構造を確認してください。")
 
-            print(f"\r  保存 {count['保存']}/{limit} 件{' ' * 30}", end="", flush=True)
+            print(f"\r  保存 {count['保存']}/{limit} 件{' ' * 30}\n\n", end="", flush=True)
             if count["保存"] >= limit:
                 break
         else:

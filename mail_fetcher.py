@@ -15,6 +15,10 @@ import unicodedata
 from datetime import date, datetime, time, timedelta
 from email import message_from_bytes
 from getpass import getpass
+import os
+import json
+import random
+import hashlib
 
 import config
 import db_saver
@@ -40,7 +44,9 @@ DATETIME_FORMATS = [f"{d} {t}" for d in DATE_FORMATS for t in ("%H:%M", "%H:%M:%
 # 受信日時の一覧を取るときに、1回のFETCHでまとめる件数
 HEADER_BATCH = 500
 
-
+START_AT_FILE = "./db/start_at_config.json"
+CANDIDATE_DIR = "./db"
+BLACKLIST_FILE = "./db/blacklist_config.txt"
 # ---------------------------------------------------------------- 1. ユーザーの入力
 def input_number(prompt: str, choices) -> int:
     """choices にある番号が入力されるまで聞き直す。"""
@@ -77,7 +83,7 @@ def input_category() -> tuple[int, str, str]:
 def input_limit() -> int:
     """今回新しく保存する件数。空欄なら DEFAULT_LIMIT。"""
     while True:
-        value = input(f"取得件数（空欄なら {config.DEFAULT_LIMIT} 件）: ").strip()
+        value = input(f"取得件数（良性メールなら好きな数値を，迷惑メールなら999999を入力）: ").strip()
         if not value:
             return config.DEFAULT_LIMIT
         if value.isdecimal() and int(value) > 0:
@@ -100,17 +106,68 @@ def parse_start_at(value: str) -> datetime | None:
             pass
     return None
 
+def input_start_at(mode: int, earliest: date | None = None) -> datetime:
+    """取得を開始する受信日時（日本時間）。ここから古い方へさかのぼる。"""
 
-def input_start_at(earliest: date | None = None) -> datetime:
-    """取得を開始する受信日時（日本時間）。ここから古い方へさかのぼる。earliest より前はエラー。"""
+    MODE_LABELS = {
+        1: "良性メールの開始日時",
+        2: "迷惑メールの開始日時"
+    }
+
+    if mode not in MODE_LABELS:
+        raise ValueError("mode は 1 または 2 を指定してください。")
+
     latest = datetime.combine(config.MAX_START_DATE, time(23, 59, 59))
+    target_label = MODE_LABELS[mode]
+
     print("指定した受信日時から、古い方へさかのぼって取得します。")
     print("  入力例: 2026-10-01 または 2026-10-01 18:30")
-    while True:
-        value = input(f"開始する受信日時（空欄なら {config.MAX_START_DATE}）: ").strip()
-        if not value:
-            return latest
+
+    # 初期データ
+    records = {
+        label: ""
+        for label in MODE_LABELS.values()
+    }
+
+    # 保存済みの日時を読み込み
+    if os.path.exists(START_AT_FILE):
+        with open(START_AT_FILE, "r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+
+                try:
+                    label, value = json.loads(line)
+                    if label in records:
+                        records[label] = value
+                except (json.JSONDecodeError, ValueError):
+                    print("警告: 設定ファイルに不正な行があります。")
+
+    # modeに対応する日時を取得
+    value = records[target_label]
+
+    if value:
         start_at = parse_start_at(value)
+
+        if start_at is not None:
+            if start_at <= latest and (
+                earliest is None or start_at.date() >= earliest
+            ):
+                return start_at
+
+        print("保存されている日時が無効です。再入力してください。")
+
+    # 日時を入力
+    while True:
+        value = input(
+            f"開始する受信日時（新しい順で取得した最も古いメールの受信日時を入力）: "
+        ).strip()
+
+        if not value:
+            start_at = latest
+        else:
+            start_at = parse_start_at(value)
+
         if start_at is None:
             print("エラー: 日時の形式が正しくありません。")
         elif start_at > latest:
@@ -118,6 +175,17 @@ def input_start_at(earliest: date | None = None) -> datetime:
         elif earliest and start_at.date() < earliest:
             print(f"エラー: {earliest} より前の日時は指定できません。")
         else:
+            # 対象の日時だけ更新
+            records[target_label] = start_at.strftime("%Y-%m-%d %H:%M:%S")
+
+            # ファイル全体を保存
+            with open(START_AT_FILE, "w", encoding="utf-8") as f:
+                for label, saved_value in records.items():
+                    f.write(json.dumps(
+                        [label, saved_value],
+                        ensure_ascii=False
+                    ) + "\n")
+
             return start_at
 
 
@@ -149,17 +217,74 @@ def input_account() -> tuple[str, str, str]:
     return address, provider, password
 
 
+
+
 def input_blacklist() -> set[str]:
     print("除外する送信元アドレスを1件ずつ入力してください（q で終了）")
+
     blacklist = set()
+
+    # 既存のブラックリストを読み込み
+    if os.path.exists(BLACKLIST_FILE):
+        with open(BLACKLIST_FILE, "r", encoding="utf-8") as f:
+            for line in f:
+                value = line.strip().lower()
+                if value:
+                    blacklist.add(value)
+
+    # 新しいアドレスを入力
     while True:
         value = input("  除外アドレス: ").strip().lower()
         if value == "q":
-            return blacklist
-        if "@" in value:
+            break
+        if "@" in value and " " not in value:
             blacklist.add(value)
         elif value:
             print("  メールアドレスの形式で入力してください。")
+
+    # ブラックリストを保存（上書き）
+    with open(BLACKLIST_FILE, "w", encoding="utf-8") as f:
+        for address in sorted(blacklist):
+            f.write(address + "\n")
+
+    print(f"\nブラックリストを保存しました（{len(blacklist)} 件）")
+
+    return blacklist
+
+
+def confirm_input(count, period, blacklist):
+    width = 60
+    indent = 21
+    item_width = 20  # ブラックリスト1項目の表示幅
+
+    print("\n")
+    print(f"{'件数':<18} | {count} 件")
+    print(f"{'期間':<18} | {period}")
+
+    print(f"{'ブラックリスト':<18} | ", end="")
+
+    if not blacklist:
+        print("なし")
+    else:
+        current_width = 0
+        for item in blacklist:
+            text = f"{item:<{item_width}}"
+
+            if current_width + item_width > width - indent:
+                print()
+                print(" " * indent, end="")
+                current_width = 0
+
+            print(text, end="")
+            current_width += item_width
+
+        print()
+
+    print()
+
+    answer = input("この内容でよろしいですか？ [Y / その他]: ")
+
+    return answer.strip().upper() == "Y"
 
 
 # ---------------------------------------------------------------- 2. プロバイダごとの分岐
@@ -278,19 +403,25 @@ def process_mail(imap, conn, uid: bytes, worker_id: int, mail_source_id: int,
     mail = parse_mail(raw, internal_date)
 
     if (mail["from_address"] or "").lower() in blacklist:
+        print("ブラックリストに登録されたメールでした")
         return "ブラックリスト"
 
     mail["mail_source_id"] = mail_source_id
     # GiNZAの解析は重いので、登録済みのメールは分類より前に弾く
     if db_saver.mail_exists(conn, mail):
+        print("登録済みでした")
         return "登録済み"
 
     mail["malicious_label"] = 0
     mail["extracted_by"] = worker_id
     # 5. 送信元ジャンルの分類
+    print(f"件名: {mail['subject']}, 受信日時: {mail['received_at']}")
     mail["source_genre_id"] = sender_classifier.classify_sender(mail)
+    print("送信元ジャンルの分類が終わりました")
     # 6. 要件ジャンルの分類
+    print(f"要件ジャンルの分類を始めます。")
     mail["requirement_genre_id"] = requirement_classifier.classify_requirement(mail)
+    print(f"要件ジャンルの分類が終わりました。要件:{mail['requirement_genre_id']}")
     # 7. DBに保存（mails）と、個人情報・固有名詞の除去（processed_mails）。
     #    除去（正規表現 -> GiNZA）を先に終わらせてから、1つのトランザクションで両方に保存する。
     #    除去で失敗したメールは mails にも残らないので、もう一度実行すれば取り込み直せる。
@@ -305,74 +436,231 @@ def select_mailbox(imap, mailbox: str) -> bool:
         print(f"フォルダを開けません: {mailbox} {data}")
     return status == "OK"
 
+def get_candidate_file(account_key: str) -> str:
+    """account_key に対応する候補メール保存ファイルのパスを返す。"""
+    # account_key はメールアドレスから生成した SHA-256 の16進文字列。
+    # ファイル名にそのまま使う前に形式を検証し、パス traversal を防ぐ。
+    if not isinstance(account_key, str) or not re.fullmatch(r"[0-9a-f]{64}", account_key):
+        raise ValueError("account_key は64文字の小文字16進SHA-256文字列である必要があります。")
 
-def list_candidates(imap, start_at: datetime) -> list[tuple[datetime, str, bytes]]:
+    return os.path.join(CANDIDATE_DIR, f"candidate_{account_key}.json")
+
+
+def load_candidates(account_key: str, start_at: datetime) -> list[tuple[datetime, str, bytes]] | None:
+    """指定アカウントの保存済み候補メールを読み込む。取得条件が異なる場合はNoneを返す。"""
+    candidate_file = get_candidate_file(account_key)
+
+    if not os.path.exists(candidate_file):
+        return None
+
+    try:
+        with open(candidate_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+
+        # 取得条件の照合。アカウントキーはファイル単位・データ単位の両方で確認する。
+        if (
+            data["account_key"] != account_key
+            or data["start_at"] != start_at.isoformat()
+            or data["mailboxes"] != list(config.MAILBOXES)
+        ):
+            return None
+
+        candidates = [
+            (
+                datetime.fromisoformat(item["received_at"]),
+                item["mailbox"],
+                item["uid"].encode("ascii")
+            )
+            for item in data["candidates"]
+        ]
+
+        candidates.sort(
+            key=lambda c: (c[0], int(c[2])),
+            reverse=True
+        )
+
+        print(f"保存済みの候補メールを読み込みました（{len(candidates)} 件）")
+        return candidates
+
+    except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
+        print("警告: 保存データが無効です。再取得します。")
+        return None
+
+
+def save_candidates(
+    account_key: str,
+    candidates: list[tuple[datetime, str, bytes]],
+    start_at: datetime
+) -> None:
+    """指定アカウント専用の候補ファイルに、未処理候補を保存する。"""
+    candidate_file = get_candidate_file(account_key)
+
+    data = {
+        "account_key": account_key,
+        "start_at": start_at.isoformat(),
+        "mailboxes": list(config.MAILBOXES),
+        "candidates": [
+            {
+                "received_at": received_at.isoformat(),
+                "mailbox": mailbox,
+                "uid": uid.decode("ascii")
+            }
+            for received_at, mailbox, uid in candidates
+        ]
+    }
+
+    with open(candidate_file, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=4)
+
+def list_candidates(imap, account_key: str, start_at: datetime) -> list[tuple[datetime, str, bytes]]:
     """開始日時以前のメールを (受信日時, フォルダ, UID) の新しい順で返す。"""
+
+    # 保存済みデータの読み込み
+    candidates = load_candidates(account_key, start_at)
+
+    if candidates is not None:
+        return candidates
+
+    # IMAPから候補メールを取得
     candidates = []
+
     for mailbox in config.MAILBOXES:
         if not select_mailbox(imap, mailbox):
             continue
+
         uids = search_uids(imap, start_at)
         print(f"{mailbox}: 受信日時を確認しています（{len(uids)} 件）...")
+
         for uid, received_at in fetch_received_dates(imap, uids).items():
-            if received_at is not None and received_at <= start_at:
+            if received_at is not None and received_at <= start_at and received_at >= datetime.combine(config.SPAM_OLDEST_DATE, datetime.min.time()):
                 candidates.append((received_at, mailbox, uid))
-    candidates.sort(key=lambda c: (c[0], int(c[2])), reverse=True)
+        else:
+            print(f"候補メールは{len(candidates)}件です")
+    candidates.sort(
+        key=lambda c: (c[0], int(c[2])),
+        reverse=True
+    )
+
     return candidates
 
-
 def collect(imap, conn, worker_id: int, mail_source_id: int, blacklist: set[str],
-            start_at: datetime, limit: int) -> dict[str, int]:
+            start_at: datetime, limit: int, account_key: str) -> dict[str, int]:
     """
-    新しく limit 件保存するまで、新しい順に処理する。
+    新しく limit 件保存するまで、ランダムな順番で処理する。
 
-    登録済み・ブラックリストのメールは件数に数えないので、
-    同じ条件で再実行すると、続きの（より古い）メールが追加される。
+    登録済み・ブラックリストのメールは件数に数えない。
     """
+
     count = {"保存": 0, "登録済み": 0, "ブラックリスト": 0, "失敗": 0}
-    candidates = list_candidates(imap, start_at)
+    candidates = list_candidates(imap, account_key, start_at)
+
+    total = len(candidates)
     selected = None
-    oldest = None                                 # 今回保存した中で一番古い受信日時
+    oldest = None
+    current = None
 
-    for number, (received_at, mailbox, uid) in enumerate(candidates, start=1):
-        try:
-            if mailbox != selected:
-                if not select_mailbox(imap, mailbox):
-                    continue
-                selected = mailbox
-            result = process_mail(imap, conn, uid, worker_id, mail_source_id, blacklist)
-            count[result] += 1
-            if result == "保存":
-                oldest = received_at
-        except (imaplib.IMAP4.abort, OSError):
-            # 通信が切れた場合は続けられないので中断する
-            print(f"\n通信が切れました。残り {limit - count['保存']} 件は、"
-                  "件数を指定してもう一度実行してください。")
-            print(f"\n通信が切れました（{type(error).__name__}: {error}）。…")
-            break
-        except Exception as error:                # 1通の不具合で全体を止めない
-            count["失敗"] += 1
-            print(f"\n  UID {uid.decode()} を処理できません: {type(error).__name__}: {error}")
+    try:
+        for number in range(total):
+            # ランダムに1件取り出して削除
+            current = candidates.pop(random.randrange(len(candidates)))
+            received_at, mailbox, uid = current
 
-        done = count["保存"] >= limit
-        if done or number % 20 == 0 or number == len(candidates):
-            print(f"\r  保存 {count['保存']}/{limit} 件（確認 {number} 通）", end="", flush=True)
-        if done:
-            break
-    else:
-        if count["保存"] < limit:
-            print(f"\n指定した日時以前のメールをすべて確認しました（新規は {count['保存']} 件）。")
+            try:
+                if mailbox != selected:
+                    if not select_mailbox(imap, mailbox):
+                        candidates.append(current)
+                        current = None
+                        print(f"\nフォルダを選択できません: {mailbox}")
+                        break
+
+                    selected = mailbox
+
+                print(f"\n{count['保存']+1}件目の処理を始めます")
+
+                result = process_mail(
+                    imap, conn, uid, worker_id,
+                    mail_source_id, blacklist
+                )
+
+                count[result] += 1
+
+                if result == "保存":
+                    oldest = received_at if oldest is None else min(oldest, received_at)
+
+                # 処理完了したため、処理中のメールを解除
+                current = None
+
+                print(f"{count['保存']+1}件目の処理が完了しました")
+
+            except (imaplib.IMAP4.abort, OSError):
+                # 通信切断時は処理中のメールを戻す
+                candidates.append(current)
+                current = None
+
+                print(
+                    f"\n通信が切れました。残り {len(candidates)} 件は、"
+                    "もう一度実行してください。"
+                )
+                break
+
+            except Exception as error:
+                count["失敗"] += 1
+                candidates.append(current)
+                current = None
+
+                print(
+                    f"\n  UID {uid.decode()} を処理できません: "
+                    f"{type(error).__name__}: {error}"
+                )
+
+            done = count["保存"] >= limit
+            checked = number + 1
+
+            if done or checked % 20 == 0 or checked == total:
+                print(
+                    f"\r  保存 {count['保存']}/{limit} 件"
+                    f"（確認 {checked}/{total} 通）",
+                    end="",
+                    flush=True
+                )
+
+            if done:
+                break
+
+        else:
+            if count["保存"] < limit:
+                print(
+                    f"\n指定した日時以前のメールをすべて確認しました"
+                    f"（新規は {count['保存']} 件）。"
+                )
+
+    except KeyboardInterrupt:
+        # 処理中だったメールだけ候補に戻す
+        if current is not None:
+            candidates.append(current)
+
+        print("\n\n処理を中断しました。候補メールを保存します...")
+        save_candidates(account_key, candidates, start_at)
+        raise
+
     print()
+
+    # 残った候補を保存
+    save_candidates(account_key, candidates, start_at)
+
     if oldest:
         print(f"今回保存した中で一番古い受信日時: {oldest}")
-    return count
 
+    return count
 
 def run_benign(conn, workers: dict[int, str], worker_id: int,
                start_at: datetime, limit: int) -> None:
     """良性メール: 自分のメールボックスからIMAPで取得する。"""
     address, provider, password = input_account()
     blacklist = input_blacklist()
+
+    if not confirm_input(limit, start_at, blacklist):
+        sys.exit("入力がキャンセルされました。")
 
     try:
         imap = connect_imap(address, provider, password)
@@ -382,6 +670,8 @@ def run_benign(conn, workers: dict[int, str], worker_id: int,
         sys.exit(f"ログインできません: {error}\n{config.PROVIDERS[provider]['hint']}")
     except OSError as error:
         sys.exit(f"メールサーバに接続できません: {error}")
+    
+    account_key = hashlib.sha256(address.lower().encode("utf-8")).hexdigest()
 
     try:
         # 宛先（to_address）は、取得先のメールアドレス（抽出元）として登録する
@@ -390,7 +680,7 @@ def run_benign(conn, workers: dict[int, str], worker_id: int,
 
         print(f"取得条件: {start_at} 以前を新しい順に {limit} 件")
         try:
-            count = collect(imap, conn, worker_id, mail_source_id, blacklist, start_at, limit)
+            count = collect(imap, conn, worker_id, mail_source_id, blacklist, start_at, limit, account_key)
         except (imaplib.IMAP4.error, OSError) as error:
             sys.exit(f"メールの一覧を取得できません: {error}")
         print_result(count)
@@ -436,8 +726,9 @@ def main() -> None:
 
         mode = input_mode()
         limit = input_limit()
-        start_at = input_start_at(config.SPAM_OLDEST_DATE if mode == 2 else None)
+        start_at = input_start_at(mode, config.SPAM_OLDEST_DATE if mode == 2 else None)
         worker_id = input_worker_id(workers)
+        
         if mode == 1:
             run_benign(conn, workers, worker_id, start_at, limit)
         else:
