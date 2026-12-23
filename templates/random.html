@@ -26,7 +26,6 @@
     .list-title { display: flex; align-items: baseline; gap: 10px; min-width: max-content; }
     .list-title h2 { margin: 0; font-size: 17px; }
     .muted { color: #66758a; font-size: 12px; }
-    .search { display: flex; gap: 7px; width: min(480px, 58%); }
     .filter-toolbar {
       display: grid; grid-template-columns: repeat(4, minmax(150px, 1fr)) auto;
       align-items: end; gap: 9px; margin-top: 12px; padding: 11px 0 3px;
@@ -39,8 +38,6 @@
       border-radius: 7px; background: #fff; color: #25364b; font: inherit; font-size: 12px;
     }
     .filter-field select:focus { outline: 3px solid #b9d7fa; border-color: #397bc6; }
-    .filter-actions { display: grid; gap: 6px; min-width: 118px; }
-    .filter-actions button { min-height: 34px; padding: 6px 9px; font-size: 11px; }
     .filter-summary { margin-top: 7px; color: #526176; font-size: 11px; }
     .filter-summary.active { color: #174e84; font-weight: 750; }
     .keyboard-hint { margin-top: 6px; color: #66758a; font-size: 11px; }
@@ -285,9 +282,7 @@
       .page { padding: 10px; }
       header { padding: 14px; }
       .list-toolbar { align-items: stretch; flex-direction: column; }
-      .search { width: 100%; }
       .filter-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .filter-actions { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; }
       #recordList { grid-auto-columns: minmax(220px, 82vw); }
       .compare-panel, .review-panel { padding: 13px; }
       .meta-grid, .compare-grid, .subject-compare-grid { grid-template-columns: 1fr; }
@@ -312,7 +307,16 @@
         <span id="totalCount" class="muted">0件登録</span>
       </div>
     </div>
-    <div class="filter-toolbar completed-filters" style="grid-template-columns:repeat(3,minmax(170px,1fr));">
+    <div class="filter-toolbar completed-filters" style="grid-template-columns:repeat(4,minmax(150px,1fr));">
+      <div class="filter-field">
+        <label for="completedReviewStatusFilter">確認状況</label>
+        <select id="completedReviewStatusFilter">
+          <option value="all">すべて</option>
+          <option value="ok">OK</option>
+          <option value="ng">NG</option>
+          <option value="保留">保留</option>
+        </select>
+      </div>
       <div class="filter-field">
         <label for="completedMaliciousFilter">正常／悪性</label>
         <select id="completedMaliciousFilter">
@@ -330,7 +334,7 @@
         <select id="completedSourceFilter"><option value="all">すべて</option></select>
       </div>
     </div>
-    <div class="muted" style="margin-top:5px;">過去にOKを押したメールだけが表示されます。選択して再編集できます。現在の抽選メールは保持されます。</div>
+    <div class="muted" style="margin-top:5px;">mail_review_orderに登録されたメールだけが表示されます。確認状況やジャンルで絞り込めます。選択して再編集できます。現在の抽選メールは保持されます。</div>
     <div id="recordList" class="completed-strip" aria-live="polite">
       <div class="completed-empty">登録済みメールはここに表示されます。クリックすると再編集できます。</div>
     </div>
@@ -642,6 +646,7 @@
 
   async function loadCompleted() {
     const params = new URLSearchParams({
+      review_status: $('completedReviewStatusFilter').value,
       malicious_label: $('completedMaliciousFilter').value,
       requirement_genre_id: $('completedRequirementFilter').value,
       source_genre_id: $('completedSourceFilter').value,
@@ -677,10 +682,12 @@
       const status = maliciousLabel(record.malicious_label);
       const classification = makeTag(status.text, status.css);
       classification.classList.add('completed-classification');
+      const reviewStatus = makeTag(record.review_status || '未設定');
+      reviewStatus.classList.add('completed-review-status');
       const id = document.createElement('span');
       id.className = 'completed-id';
       id.textContent = `処理ID: ${record.processed_id}`;
-      top.append(number, classification, id);
+      top.append(number, classification, reviewStatus, id);
       const subject = document.createElement('div');
       subject.className = 'completed-subject';
       subject.textContent = record.processed_subject || record.subject || '（件名なし）';
@@ -1050,7 +1057,7 @@
     $('genreChangeHint').hidden = false;
   });
   $('saveButton').addEventListener('click', saveCurrent);
-  for (const filterId of ['completedMaliciousFilter', 'completedRequirementFilter', 'completedSourceFilter']) {
+  for (const filterId of ['completedReviewStatusFilter', 'completedMaliciousFilter', 'completedRequirementFilter', 'completedSourceFilter']) {
     $(filterId).addEventListener('change', () => {
       loadCompleted().catch(error => setMessage(`一覧を絞り込めませんでした: ${error.message}`, true));
     });
