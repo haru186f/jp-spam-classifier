@@ -353,7 +353,7 @@ class MailReviewHandler(BaseHTTPRequestHandler):
             self.send_json({"error": str(exc)}, 500)
 
     def handle_get_completed(self, params: dict[str, list[str]]) -> None:
-        """OK（保存）が完了したメールを、3条件で絞り込んで完了順に返します。"""
+        """mail_review_order登録済みメールを、確認状況・分類・ジャンルで絞り込みます。"""
         filters = {
             "malicious_label": ("TRIM(CAST(m.malicious_label AS TEXT))", "exact"),
             "requirement_genre_id": ("m.requirement_genre_id", "exact"),
@@ -361,6 +361,16 @@ class MailReviewHandler(BaseHTTPRequestHandler):
         }
         clauses: list[str] = []
         values: list[Any] = []
+
+        # 確認状況は指定された3種類だけを受け付ける。
+        review_status = params.get("review_status", ["all"])[-1].strip()
+        if review_status not in {"", "all", "ok", "ng", "保留"}:
+            self.send_json({"error": "確認状況の指定が正しくありません。"}, 400)
+            return
+        if review_status not in {"", "all"}:
+            clauses.append("TRIM(COALESCE(r.review_status, '')) = ?")
+            values.append(review_status)
+
         for key, (column, _) in filters.items():
             raw = params.get(key, [""])[-1].strip()
             if not raw or raw == "all":
@@ -382,6 +392,7 @@ class MailReviewHandler(BaseHTTPRequestHandler):
                            pm.processed_id,
                            pm.processed_subject,
                            m.subject,
+                           r.review_status,
                            m.malicious_label,
                            m.requirement_genre_id,
                            m.source_genre_id,
@@ -396,6 +407,7 @@ class MailReviewHandler(BaseHTTPRequestHandler):
                        FROM mail_review_order AS ro
                        INNER JOIN processed_mails AS pm ON pm.processed_id = ro.processed_id
                        INNER JOIN mails AS m ON m.mail_id = pm.mail_id
+                       LEFT JOIN reviews AS r ON r.processed_id = pm.processed_id
                        LEFT JOIN requirement_genres AS rg
                            ON rg.requirement_genre_id = m.requirement_genre_id
                        LEFT JOIN source_genres AS sg
@@ -416,7 +428,6 @@ class MailReviewHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "ページ番号の指定が正しくありません。"}, 400)
             return
 
-        keyword = params.get("q", [""])[0].strip()
         focus_id_raw = params.get("focus_id", [""])[0].strip()
         focus_id: int | None = None
         if focus_id_raw:
@@ -428,17 +439,6 @@ class MailReviewHandler(BaseHTTPRequestHandler):
 
         where_clauses: list[str] = []
         query_params: list[Any] = []
-
-        if keyword:
-            like = f"%{keyword}%"
-            where_clauses.append("""(
-                CAST(pm.processed_id AS TEXT) LIKE ?
-                OR COALESCE(m.subject, '') LIKE ?
-                OR COALESCE(pm.processed_subject, '') LIKE ?
-                OR COALESCE(m.body, '') LIKE ?
-                OR COALESCE(pm.processed_body, '') LIKE ?
-            )""")
-            query_params.extend([like, like, like, like, like])
 
         # ID項目と文字列項目を区別して比較し、NULL選択は空欄も含める。
         for parameter_name, column_name in FILTER_COLUMNS.items():
