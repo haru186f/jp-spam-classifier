@@ -1,37 +1,47 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-エクスポート済み DB（export_without_text.py で作ったもの）を 1 つに統合する。
+エクスポート済み DB（export_without_text.py で作ったもの）を 1 つの統合 DB にまとめる。
 
-  python merge_exports.py Drive上のフォルダ -o merged.db
-  python merge_exports.py export_6_大川晴矢.db export_2_近藤梓.db -o merged.db
-  python merge_exports.py Drive上のフォルダ -o merged.db --random "*大川*.db" --not-random "*近藤*.db"
+  python merge_exports.py db/exports/non_random -o db/merged.db   # 最初: 非ランダム取得分
+  python merge_exports.py db/exports/random -o db/merged.db       # その後: ランダム取得分を追加
 
-・統合先の mails に is_random 列（ランダムに取得したメール=1、それ以外=0）を追加する
-  入力 DB ごとにランダムに取得したものかを統合の前に尋ねる（--random / --not-random で指定したものは尋ねない）
-  重複で 1 件にまとめたメールは、残した方の値になる（値が違えば画面に出す）
+・統合先が無ければ新しく作り、あれば追加する（--force を付けると最初から作り直す）
+・最初に 1 回だけ、今回新しく追加するメールがランダム取得か非ランダム取得かを尋ねる
+  （--is-random 0 / 1 で指定すれば尋ねない）
+・統合先の mails に is_random 列（ランダム取得=1、非ランダム取得=0）を持たせる
+  新しく追加するメール（INSERT）は、良性・迷惑とも最初に選んだ値にする
+  統合先に既にあるメール（UPDATE）の is_random は変えない
+  is_random 列が無い統合先には列を追加し、既にあるメールはすべて 0 にする
+
+・同じメールかどうかは mails の UNIQUE(subject, from_address)（件名はハッシュ値）で見分ける
+  件名か送信元が無いメールは、受信日時・抽出元・抽出者・抽出日時もすべて同じなら同じメールとみなす
+・既にあるメールは mail_id・processed_id を変えずに、mails（ジャンルなど）・processed_mails・
+  ml_features・reviews を更新する。どちらの内容を使うかは次のとおり
+  - 同じ人（extracted_by が同じ）のメール: 確認日時（reviews.reviewed_at）が新しい方。同じならこのファイルの方
+  - 別の人のメール: ① 確認済み（reviews.review_status が ok / ng / 保留）の方
+                    ② 同じなら mails.extracted_at が古い方
+                    ③ それも同じなら統合先にある方
+    両方確認済みで確認状況が違うときは画面に [要確認] を出す
+・入力ファイルは、エクスポートした日時が古い順に読む
 
 ・mail_id / processed_id などの連番は衝突するので、統合先で振り直す
   （外部キー・processed_mails の親子関係もすべて付け替える）
 ・マスタ（workers, companies, mail_sources など）は名前で突き合わせて 1 つにまとめる
   固定 ID のマスタは、名前が同じなら既存 ID を使い、無ければ元の ID のまま追加する
-・統合先のテーブル・列・制約・インデックスは元の DB と同じ（統合用のテーブルは追加しない）
-  ただし mails の is_random 列だけは統合先で追加する
-・件名がハッシュ値になっていない DB・本文が残っている DB（未エクスポート）は受け付けない
-・mails の UNIQUE(subject, from_address)（件名はハッシュ値）に引っかかるメールは重複として 1 件だけ残す
-  残すのは ① 確認済み（reviews.review_status が ok / ng / 保留）の方
-          ② 同じなら mails.extracted_at が古い方
-          ③ それも同じなら先に統合された方
-  残さなかった方の processed_mails・ml_features・reviews は取り込まない（置き換えた場合は削除する）
-  両方確認済みで確認状況が違うときは画面に警告を出す
-・統合は毎回まっさらな出力を作り直す方式。途中で失敗したら出力は作られない
+・統合先のテーブル・列・制約・インデックスは元の DB と同じ（mails の is_random 列だけ追加する）
+・件名がハッシュ値になっていない DB・本文が残っている DB（未エクスポート）は、入力にも統合先にも使えない
+・作業は一時ファイルで行い、成功したら統合先を置き換える。途中で失敗したら統合先は元のまま
+  置き換える前に、元の統合先を「<名前>_backup_<日時>.db」として残す
 Python 3.8 以上・標準ライブラリのみ。
 """
 import argparse
+import datetime
 import glob
 import hashlib
 import os
 import pathlib
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -49,41 +59,51 @@ MASTERS = [
     ("mail_sources", "mail_source_id", "mail_source_name", {}),
 ]
 
-# ID を振り直して追加するデータ: (テーブル, 主キー, {列: 参照先テーブル})  ※この順で処理
-DATA = [
-    ("mails", "mail_id", {
+# ID を振り直して追加するデータ: {テーブル: {列: 参照先テーブル}}
+DATA = {
+    "mails": {
         "source_genre_id": "source_genres",
         "requirement_genre_id": "requirement_genres",
         "mail_source_id": "mail_sources",
-        "extracted_by": "workers"}),
-    ("source_llm_configs", "augmentation_id", {"base_mail_id": "mails"}),
-    ("augmentation_results", "augmentation_result_id", {
+        "extracted_by": "workers"},
+    "source_llm_configs": {"base_mail_id": "mails"},
+    "augmentation_results": {
         "augmentation_id": "source_llm_configs",
-        "augmented_mail_id": "mails"}),
-    ("processed_mails", "processed_id", {
+        "augmented_mail_id": "mails"},
+    "processed_mails": {   # parent_processed_id（自己参照）は、全行を入れた後で付け替える
         "mail_id": "mails",
-        "parent_processed_id": "processed_mails",   # 自己参照（2 段階で処理）
         "stage_id": "process_stages",
-        "processed_by": "workers"}),
-    ("ml_features", "ml_features_id", {
+        "processed_by": "workers"},
+    "ml_features": {
         "processed_id": "processed_mails",
-        "created_by": "workers"}),
-    ("reviews", "review_id", {
+        "created_by": "workers"},
+    "reviews": {
         "mail_id": "mails",
         "processed_id": "processed_mails",
         "check_item_id": "check_items",
         "error_type_id": "error_types",
-        "reviewed_by": "workers"}),
-]
+        "reviewed_by": "workers"},
+}
 
 SPECIAL = {"ginza_labels", "source_mailboxes"}
-EXPORT_ONLY = {"export_meta", "mail_fingerprints"}  # エクスポートファイルにだけある表（統合先には作らない）
-KNOWN = {t for t, *_ in MASTERS} | {t for t, *_ in DATA} | SPECIAL | EXPORT_ONLY
+# 統合しない表: エクスポートの記録と、random_review.py が各自の作業用に作る表
+NOT_MERGED = {"export_meta", "mail_fingerprints", "mail_review_order", "mail_auto_applied_rules"}
+MERGED = {t for t, *_ in MASTERS} | set(DATA) | SPECIAL
 
-# 統合先の mails にだけ追加する列: ランダムに取得したメール=1、それ以外=0
+# 統合先の mails にだけ追加する列: ランダム取得=1、非ランダム取得=0
 RANDOM_COL = "is_random"
+RANDOM_LABELS = {0: "非ランダム取得", 1: "ランダム取得"}
 ADD_RANDOM_COL_SQL = (f"ALTER TABLE mails ADD COLUMN {RANDOM_COL} INTEGER NOT NULL DEFAULT 0 "
-                      f"CHECK ({RANDOM_COL} IN (0, 1))")  # ランダムに取得したメール=1，それ以外=0
+                      f"CHECK ({RANDOM_COL} IN (0, 1))")
+
+# 統合中だけ使うインデックス（schema.sql に無く、メールが 1 万件を超えると遅くなるため）。最後に消す
+WORK_INDEXES = [
+    ("reviews", "mail_id"),
+    ("reviews", "processed_id"),
+    ("ml_features", "processed_id"),
+    ("processed_mails", "parent_processed_id"),
+    ("source_llm_configs", "base_mail_id"),
+]
 
 
 class MergeError(Exception):
@@ -216,355 +236,616 @@ HASHED_CHECK_SQL = """
     SELECT COUNT(*) FROM mails
     WHERE body <> '' OR (subject IS NOT NULL AND (length(subject) <> 64 OR subject GLOB '*[^0-9a-f]*'))"""
 
-# そのメール（または、その加工済みメール）に付いた確認済みレビューの確認状況
-REVIEW_STATUS_SQL = """
-    SELECT DISTINCT review_status FROM reviews
-    WHERE review_status IN ('ok', 'ng', '保留')
-      AND (mail_id = :m
-           OR processed_id IN (SELECT processed_id FROM processed_mails WHERE mail_id = :m))"""
+
+def fetch_dicts(con, sql, params=()):
+    cur = con.execute(sql, params)
+    names = [d[0] for d in cur.description]
+    return [dict(zip(names, r)) for r in cur]
 
 
-class Dedup:
-    """重複したメールの扱いを記録する（ファイルごとに skip_* を作り直す）"""
-
-    def __init__(self):
-        self.provider = {}        # 統合先 mail_id -> 提供者名
-        self.skip_mails = set()   # 取り込まなかったメールの元 mail_id
-        self.skip_processed = set()
-        self.kept = 0             # 既存のメールを残した件数
-        self.replaced = 0         # こちらのメールに置き換えた件数
-        self.aug_skipped = 0
-        self.random_diff = 0      # 重複したメールで is_random が異なった件数
-
-    def reset(self):
-        self.skip_mails, self.skip_processed = set(), set()
-        self.kept = self.replaced = self.aug_skipped = self.random_diff = 0
+def update_row(out, table, pk, existing, row):
+    """値が違う列だけを UPDATE し、変えた列の集合を返す（同じなら空集合）"""
+    diff = [c for c in row if existing.get(c) != row[c]]
+    if diff:
+        out.execute(f"UPDATE {q(table)} SET {', '.join(q(c) + ' = ?' for c in diff)} WHERE {q(pk)} = ?",
+                    [row[c] for c in diff] + [existing[pk]])
+    return set(diff)
 
 
-def statuses(con, mail_id):
-    return {r[0] for r in con.execute(REVIEW_STATUS_SQL, {"m": mail_id})}
+NO_REVIEW = (frozenset(), "")
 
 
-def rank(st, extracted_at):
+def load_reviews(con):
+    """{mail_id: (確認済みの確認状況の集合, 最後に確認した日時)}（加工済みメールに付いた確認も含む）"""
+    info = {}
+    for mail_id, status, at in con.execute(
+            "SELECT COALESCE(r.mail_id, p.mail_id), r.review_status, r.reviewed_at "
+            "FROM reviews r LEFT JOIN processed_mails p ON p.processed_id = r.processed_id"):
+        found, last = info.get(mail_id, NO_REVIEW)
+        if status in ("ok", "ng", "保留"):
+            found = found | {status}
+        info[mail_id] = (found, max(last, at or ""))
+    return info
+
+
+def rank(found, extracted_at):
     """小さいほど優先: ① 確認済み ② 抽出日時が古い"""
-    return (0 if st else 1, extracted_at if extracted_at else "9999")
+    return (0 if found else 1, extracted_at or "9999")
 
 
-def merge_mails(out, src, fks, idmap, label, use_cols, dd, is_random):
-    count = 0
-    for row in src_rows(src, "mails", use_cols, "mail_id"):
-        old = row.pop("mail_id")
-        map_fks(row, fks, idmap, "mails", label)
-        row[RANDOM_COL] = is_random
-        hit = None
-        if row.get("subject") is not None and row.get("from_address") is not None:
-            hit = out.execute(f"SELECT mail_id, extracted_at, {RANDOM_COL} FROM mails "
-                              f"WHERE subject = ? AND from_address = ?",
-                              (row["subject"], row["from_address"])).fetchone()
-        if hit is None:
-            new = insert(out, "mails", row)
-            idmap["mails"][old] = new
-            dd.provider[new] = label
-            count += 1
-            continue
+def same_worker(a, b):
+    """同じ人が取得したメールか（抽出者が空のときは、抽出日時も同じなら同じ人とみなす）"""
+    if a["extracted_by"] != b["extracted_by"]:
+        return False
+    return a["extracted_by"] is not None or a["extracted_at"] == b["extracted_at"]
 
-        ex_id, ex_at, ex_random = hit
-        if ex_random != is_random:
-            dd.random_diff += 1
-        new_st, ex_st = statuses(src, old), statuses(out, ex_id)
-        ex_label = dd.provider.get(ex_id, "?")
-        replace = rank(new_st, row.get("extracted_at")) < rank(ex_st, ex_at)  # 同点なら先に統合された方
-        if new_st and ex_st and new_st != ex_st:
-            winner = label if replace else ex_label
-            print(f"  [要確認] 同じメール（統合後 mail_id={ex_id}）で確認状況が異なります: "
-                 f"{ex_label}={'/'.join(sorted(ex_st))}、{label}={'/'.join(sorted(new_st))}"
-                 f"（{winner} の方を残しました）")
-        idmap["mails"][old] = ex_id
-        if replace:
-            # 既存メールの mail_id はそのまま使い、中身と付随データをこちらのものに入れ替える
-            out.execute("DELETE FROM reviews WHERE mail_id = ?", (ex_id,))
-            out.execute("DELETE FROM processed_mails WHERE mail_id = ?", (ex_id,))  # ml_features・reviews は CASCADE
-            cols = list(row.keys())
-            out.execute(f"UPDATE mails SET {', '.join(q(c) + ' = ?' for c in cols)} WHERE mail_id = ?",
-                        [row[c] for c in cols] + [ex_id])
-            dd.provider[ex_id] = label
-            dd.replaced += 1
+
+class FileMerge:
+    """入力ファイル 1 つ分のメールと、その付随データを統合先に入れる"""
+
+    def __init__(self, out, src, idmap, label, is_random):
+        self.out, self.src, self.idmap, self.label = out, src, idmap, label
+        self.is_random = is_random
+        self.new = set()             # 新しく追加したメール（統合先の mail_id）
+        self.taken = set()           # 既にあり、このファイルの内容を使うメール（統合先の mail_id）
+        self.changed = set()         # そのうち、実際に内容が変わったメール
+        self.skip_mails = set()      # 既にあり、統合先の内容を残すメール（元の mail_id）
+        self.skip_processed = set()  # 同上（元の processed_id）
+        self.mail_of = {}            # このファイルの加工済みメール（統合先の processed_id -> mail_id）
+        self.file_stages = {}        # 更新するメールの mail_id -> このファイルにある stage_id
+        self.text_changed = set()    # 加工後の文章が変わった加工済みメール（統合先の processed_id）
+        self.with_features = set()   # このファイルに特徴量があった加工済みメール（統合先の processed_id）
+        self.older = 0               # 同じ人の、確認日時が統合先より古いメール
+        self.other_kept = 0          # 別の人と重複し、統合先の内容を残したメール
+        self.other_taken = 0         # 別の人と重複し、このファイルの内容に置き換えたメール
+        self.aug_skipped = 0
+        self.added = dict.fromkeys(DATA, 0)
+        self.updated = dict.fromkeys(DATA, 0)
+
+    # ---- メール
+    def find_mail(self, row, matched):
+        """統合先にある同じメールを返す（無ければ None）"""
+        if row["subject"] is not None and row["from_address"] is not None:
+            keys = ("subject", "from_address")
+        else:  # UNIQUE 制約では見分けられない
+            keys = ("subject", "from_address", "received_at", "mail_source_id", "extracted_by", "extracted_at")
+        for hit in fetch_dicts(self.out, f"SELECT * FROM mails WHERE {' AND '.join(q(k) + ' IS ?' for k in keys)} "
+                                         f"ORDER BY mail_id", [row[k] for k in keys]):
+            if hit["mail_id"] not in matched:
+                return hit
+        return None
+
+    def mails(self, cols):
+        src_reviews, out_reviews = load_reviews(self.src), load_reviews(self.out)
+        matched = set()  # このファイルのメールと対応づけた統合先の mail_id
+        for row in src_rows(self.src, "mails", cols, "mail_id"):
+            old = row.pop("mail_id")
+            map_fks(row, DATA["mails"], self.idmap, "mails", self.label)
+            existing = self.find_mail(row, matched)
+            if existing is None:
+                mail_id = insert(self.out, "mails", {**row, RANDOM_COL: self.is_random})
+                self.new.add(mail_id)
+            else:
+                mail_id = existing["mail_id"]
+                if self.use_this_file(row, existing, src_reviews.get(old, NO_REVIEW),
+                                      out_reviews.get(mail_id, NO_REVIEW)):
+                    self.taken.add(mail_id)
+                    if update_row(self.out, "mails", "mail_id", existing, row):  # row に is_random は無いので変わらない
+                        self.changed.add(mail_id)
+                else:
+                    self.skip_mails.add(old)
+            matched.add(mail_id)
+            self.idmap["mails"][old] = mail_id
+
+    def use_this_file(self, row, existing, new_review, old_review):
+        """既にあるメールについて、このファイルの内容を使うなら True、統合先の内容を残すなら False"""
+        (new_found, new_last), (old_found, old_last) = new_review, old_review
+        if same_worker(row, existing):
+            if new_last < old_last:
+                self.older += 1
+                return False
+            return True
+        use = rank(new_found, row["extracted_at"]) < rank(old_found, existing["extracted_at"])
+        if new_found and old_found and new_found != old_found:
+            worker = self.out.execute("SELECT worker_name FROM workers WHERE worker_id = ?",
+                                      (existing["extracted_by"],)).fetchone()
+            other = worker[0] if worker else "抽出者不明"
+            print(f"  [要確認] 同じメール（統合後 mail_id={existing['mail_id']}）で確認状況が異なります: "
+                  f"{other}={'/'.join(sorted(old_found))}、{self.label}={'/'.join(sorted(new_found))}"
+                  f"（{self.label if use else other} の方を残しました）")
+        if use:
+            self.other_taken += 1
         else:
-            dd.skip_mails.add(old)
-            dd.kept += 1
-    return count
+            self.other_kept += 1
+        return use
 
+    # ---- LLM による水増し
+    def llm_configs(self, cols, result_cols):
+        """水増しの条件には名前が無いので、内容が同じで、生成メールも食い違わないものを同じ条件とみなす"""
+        generated = {}  # 元の augmentation_id -> 生成メール（統合先の mail_id）
+        if result_cols is not None:
+            for r in src_rows(self.src, "augmentation_results", result_cols, "augmentation_result_id"):
+                generated.setdefault(r["augmentation_id"], set()).add(self.idmap["mails"].get(r["augmented_mail_id"]))
+        matched = set()
+        for row in src_rows(self.src, "source_llm_configs", cols, "augmentation_id"):
+            old = row.pop("augmentation_id")
+            map_fks(row, DATA["source_llm_configs"], self.idmap, "source_llm_configs", self.label)
+            mine = generated.get(old, set())
+            found = None
+            for (cand,) in self.out.execute(
+                    f"SELECT augmentation_id FROM source_llm_configs "
+                    f"WHERE {' AND '.join(q(c) + ' IS ?' for c in row)} ORDER BY augmentation_id",
+                    list(row.values())).fetchall():
+                theirs = {r[0] for r in self.out.execute(
+                    "SELECT augmented_mail_id FROM augmentation_results WHERE augmentation_id = ?", (cand,))}
+                if cand not in matched and (not mine or not theirs or mine & theirs):
+                    found = cand
+                    break
+            if found is None:
+                found = insert(self.out, "source_llm_configs", row)
+                self.added["source_llm_configs"] += 1
+            matched.add(found)
+            self.idmap["source_llm_configs"][old] = found
 
-def merge_data(out, src, table, pk, fks, idmap, label, use_cols, dd):
-    count = 0
-    parents = []
-    for row in src_rows(src, table, use_cols, pk):
-        old = row.pop(pk)
-        # 重複で取り込まなかったメールの付随データは取り込まない
-        if table == "processed_mails" and row.get("mail_id") in dd.skip_mails:
-            dd.skip_processed.add(old)
-            continue
-        if table == "ml_features" and row.get("processed_id") in dd.skip_processed:
-            continue
-        if table == "reviews" and (row.get("mail_id") in dd.skip_mails
-                                   or row.get("processed_id") in dd.skip_processed):
-            continue
-        skip = ()
-        if table == "processed_mails":
-            skip = ("parent_processed_id",)
-            old_parent = row.get("parent_processed_id")
-            row["parent_processed_id"] = None
-        map_fks(row, fks, idmap, table, label, skip=skip)
-        if table == "augmentation_results" and out.execute(
-                "SELECT 1 FROM augmentation_results WHERE augmented_mail_id = ?",
-                (row["augmented_mail_id"],)).fetchone():
-            dd.aug_skipped += 1  # 生成メールが重複して既存のものにまとめられた
-            continue
-        new = insert(out, table, row)
-        idmap[table][old] = new
-        count += 1
-        if table == "processed_mails" and old_parent is not None:
-            parents.append((new, old_parent))
-    for new, old_parent in parents:  # 親子関係を張り直す
-        np = idmap["processed_mails"].get(old_parent)
-        if np is None:
-            raise MergeError(f"{label}: processed_mails の親 ID {old_parent} が元 DB にありません")
-        out.execute("UPDATE processed_mails SET parent_processed_id = ? WHERE processed_id = ?", (np, new))
-    return count
+    def llm_results(self, cols):
+        for row in src_rows(self.src, "augmentation_results", cols, "augmentation_result_id"):
+            del row["augmentation_result_id"]
+            map_fks(row, DATA["augmentation_results"], self.idmap, "augmentation_results", self.label)
+            hits = self.out.execute(
+                "SELECT augmentation_id, augmented_mail_id FROM augmentation_results "
+                "WHERE augmented_mail_id = ? OR (augmentation_id = ? AND output_index = ?)",
+                (row["augmented_mail_id"], row["augmentation_id"], row["output_index"])).fetchall()
+            if not hits:
+                insert(self.out, "augmentation_results", row)
+                self.added["augmentation_results"] += 1
+            elif (row["augmentation_id"], row["augmented_mail_id"]) not in hits:
+                self.aug_skipped += 1  # 生成メールが重複して、既にあるものにまとめられた
 
-
-def yes_no(prompt):
-    while True:
-        try:
-            ans = input(prompt).strip().lower()
-        except EOFError:
-            raise MergeError("ランダムに取得したかの入力が途中で終わりました")
-        if ans in ("y", "yes", "はい", "1"):
-            return 1
-        if ans in ("n", "no", "いいえ", "0"):
-            return 0
-        print("  y（ランダム）か n（ランダムでない）で答えてください")
-
-
-def ask_random(files, output, random_args, not_random_args):
-    """入力 DB ごとに、ランダムに取得したものか（1/0）を決める"""
-    random_set = set(expand_inputs(random_args, output))
-    not_random_set = set(expand_inputs(not_random_args, output))
-    both = random_set & not_random_set
-    if both:
-        raise MergeError("--random と --not-random の両方に指定されています: "
-                         + ", ".join(os.path.basename(f) for f in sorted(both)))
-    unknown = (random_set | not_random_set) - set(files)
-    if unknown:
-        raise MergeError("--random / --not-random に、統合する DB に含まれないファイルがあります: "
-                         + ", ".join(sorted(unknown)))
-    flags = {}
-    todo = []
-    for f in files:
-        if f in random_set:
-            flags[f] = 1
-        elif f in not_random_set:
-            flags[f] = 0
-        else:
-            todo.append(f)
-    if todo:
-        if not sys.stdin.isatty():
-            raise MergeError("ランダムに取得したかが決まっていない DB があります（--random / --not-random で指定してください）: "
-                             + ", ".join(os.path.basename(f) for f in todo))
-        print("各 DB のメールをランダムに取得したか答えてください（y: ランダム / n: ランダムでない）")
-        for f in todo:
-            flags[f] = yes_no(f"  {os.path.basename(f)} はランダムに取得したものですか？ [y/n]: ")
-    print("\n統合する DB:")
-    for f in files:
-        print(f"  {'ランダム    ' if flags[f] else 'ランダムでない'}  {os.path.basename(f)}")
-    print()
-    return flags
-
-
-def create_output(out, first):
-    objs = first.execute(
-        "SELECT type, name, sql FROM sqlite_master "
-        "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid").fetchall()
-    later = []
-    for typ, name, sql in objs:
-        if typ == "table":
-            if name in EXPORT_ONLY:
+    # ---- 加工済みメール
+    def processed(self, cols):
+        parents = []   # (統合先の processed_id, 元の親 ID)
+        in_file = {}   # 更新するメールの mail_id -> このファイルにある (stage_id, version)
+        for row in src_rows(self.src, "processed_mails", cols, "processed_id"):
+            old = row.pop("processed_id")
+            if row["mail_id"] in self.skip_mails:
+                self.skip_processed.add(old)
                 continue
-            out.execute(sql)
-        else:
-            later.append((typ, name, sql))
-    out.execute(f"PRAGMA user_version = {int(first.execute('PRAGMA user_version').fetchone()[0])}")
-    return later
+            old_parent = row.pop("parent_processed_id", None)
+            map_fks(row, DATA["processed_mails"], self.idmap, "processed_mails", self.label)
+            mail_id, key = row["mail_id"], (row["stage_id"], row["version"])
+            existing = None
+            if mail_id in self.taken:
+                in_file.setdefault(mail_id, set()).add(key)
+                hits = fetch_dicts(self.out, "SELECT * FROM processed_mails "
+                                             "WHERE mail_id = ? AND stage_id = ? AND version = ?", (mail_id, *key))
+                existing = hits[0] if hits else None
+            if existing is None:
+                new = insert(self.out, "processed_mails", row)
+                self.added["processed_mails"] += 1
+                if mail_id in self.taken:
+                    self.changed.add(mail_id)
+            else:
+                new = existing["processed_id"]
+                diff = update_row(self.out, "processed_mails", "processed_id", existing, row)
+                if diff:
+                    self.updated["processed_mails"] += 1
+                    self.changed.add(mail_id)
+                if diff & {"processed_subject", "processed_body"}:
+                    self.text_changed.add(new)
+            self.idmap["processed_mails"][old] = new
+            self.mail_of[new] = mail_id
+            if existing is not None or old_parent is not None:
+                parents.append((new, old_parent))
+
+        for new, old_parent in parents:  # 親子関係を張り直す
+            parent = None
+            if old_parent is not None:
+                parent = self.idmap["processed_mails"].get(old_parent)
+                if parent is None:
+                    raise MergeError(f"{self.label}: processed_mails の親 ID {old_parent} が元 DB にありません")
+            self.out.execute("UPDATE processed_mails SET parent_processed_id = ? "
+                             "WHERE processed_id = ? AND parent_processed_id IS NOT ?", (parent, new, parent))
+
+        # このファイルに無い版は消す。このファイルに無い加工段階（統合先で作ったもの）は残す
+        for mail_id, keys in in_file.items():
+            stages = self.file_stages[mail_id] = {stage for stage, _ in keys}
+            for pid, stage, version in self.out.execute(
+                    "SELECT processed_id, stage_id, version FROM processed_mails WHERE mail_id = ?",
+                    (mail_id,)).fetchall():
+                if stage in stages and (stage, version) not in keys:
+                    self.out.execute("UPDATE processed_mails SET parent_processed_id = NULL "
+                                     "WHERE parent_processed_id = ?", (pid,))
+                    self.out.execute("DELETE FROM processed_mails WHERE processed_id = ?", (pid,))
+                    self.changed.add(mail_id)
+
+    # ---- 特徴量・確認履歴
+    def children(self, table, pk, key, cols):
+        """新しいメールの行は追加し、更新するメールの行は key が同じ行を UPDATE する"""
+        rows_of = {}  # 更新するメールの mail_id -> このファイルの行
+        for row in src_rows(self.src, table, cols, pk):
+            del row[pk]
+            if row.get("mail_id") in self.skip_mails or row.get("processed_id") in self.skip_processed:
+                continue
+            map_fks(row, DATA[table], self.idmap, table, self.label)
+            if table == "ml_features":
+                self.with_features.add(row["processed_id"])
+            mail_id = row.get("mail_id") or self.mail_of[row["processed_id"]]
+            if mail_id in self.new:
+                insert(self.out, table, row)
+                self.added[table] += 1
+            else:
+                rows_of.setdefault(mail_id, []).append(row)
+
+        for mail_id, rows in rows_of.items():
+            sql = (f"SELECT * FROM {q(table)} WHERE processed_id IN "
+                   f"(SELECT processed_id FROM processed_mails WHERE mail_id = :m)")
+            if table == "reviews":
+                sql += " OR mail_id = :m"
+            left = {}
+            for existing in fetch_dicts(self.out, f"{sql} ORDER BY {q(pk)}", {"m": mail_id}):
+                left.setdefault(tuple(existing[k] for k in key), []).append(existing)
+            for row in rows:
+                same = left.get(tuple(row[k] for k in key))
+                if not same:
+                    insert(self.out, table, row)
+                    self.added[table] += 1
+                    self.changed.add(mail_id)
+                elif update_row(self.out, table, pk, same.pop(0), row):
+                    self.updated[table] += 1
+                    self.changed.add(mail_id)
+            # このファイルに無くなった行を消す（統合先で作った加工段階・特徴量に付いたものは残す）
+            for existing in (e for rest in left.values() for e in rest):
+                pid = existing["processed_id"]
+                gone = (pid in self.with_features) if table == "ml_features" else (pid is None or pid in self.mail_of)
+                if gone:
+                    self.out.execute(f"DELETE FROM {q(table)} WHERE {q(pk)} = ?", (existing[pk],))
+                    self.changed.add(mail_id)
+
+    def stale_count(self):
+        """加工後の文章が変わったのに、統合先で作ったデータ（特徴量・ほかの加工段階）が前の文章のままのメールの数"""
+        stale = set()
+        for pid in self.text_changed:
+            mail_id = self.mail_of[pid]
+            if pid not in self.with_features and self.out.execute(
+                    "SELECT 1 FROM ml_features WHERE processed_id = ?", (pid,)).fetchone():
+                stale.add(mail_id)
+            stages = {r[0] for r in self.out.execute(
+                "SELECT stage_id FROM processed_mails WHERE mail_id = ?", (mail_id,))}
+            if stages - self.file_stages[mail_id]:
+                stale.add(mail_id)
+        return len(stale)
+
+    def report(self):
+        total = len(self.new) + len(self.taken) + len(self.skip_mails)
+        print(f"  メール {total} 件: 新規 {len(self.new)} 件 / 更新 {len(self.changed)} 件 / "
+              f"変化なし {len(self.taken) - len(self.changed)} 件 / 統合済みの内容を優先 {len(self.skip_mails)} 件")
+        for table, name in (("processed_mails", "加工済み"), ("reviews", "確認履歴")):
+            print(f"  {name}: 追加 {self.added[table]} 件 / 更新 {self.updated[table]} 件")
+        if self.other_kept or self.other_taken:
+            print(f"  ほかの人のメールと重複 {self.other_kept + self.other_taken} 件: "
+                  f"統合済みの内容を優先 {self.other_kept} 件 / このファイルの内容に更新 {self.other_taken} 件")
+        if self.older:
+            warn(f"{self.older} 件は、統合済みの方が新しい確認内容のため更新しませんでした"
+                 f"（古いエクスポートファイルではないか確認してください）")
+        if self.aug_skipped:
+            print(f"  水増しの対応（augmentation_results）{self.aug_skipped} 件は、生成メールが重複したため取り込みませんでした")
+        stale = self.stale_count()
+        if stale:
+            warn(f"加工後の文章が変わったメールのうち {stale} 件は、統合DBで作った SVM・CNN 用のデータが"
+                 f"前の文章のままです。作り直してください")
 
 
-def main():
-    ap = argparse.ArgumentParser(description="エクスポート済み DB を 1 つに統合します。")
-    ap.add_argument("inputs", nargs="+", help="エクスポート済み DB ファイル、またはそれらが入ったフォルダ")
-    ap.add_argument("-o", "--output", required=True, help="統合先 DB ファイル")
-    ap.add_argument("--force", action="store_true", help="統合先が既にあれば作り直す")
-    ap.add_argument("--random", action="append", default=[], metavar="DB",
-                    help="ランダムに取得した DB（ファイル・フォルダ・ワイルドカード。何度でも指定可）")
-    ap.add_argument("--not-random", action="append", default=[], metavar="DB",
-                    help="ランダムに取得していない DB（同上）")
-    args = ap.parse_args()
+# ---------------------------------------------------------------- 入力ファイルと統合先の確認
+def open_readonly(path):
+    return sqlite3.connect(pathlib.Path(path).as_uri() + "?mode=ro", uri=True)
 
-    output = os.path.abspath(args.output)
-    if os.path.exists(output) and not args.force:
-        print(f"[エラー] 統合先が既に存在します: {output}（作り直すなら --force）", file=sys.stderr)
-        sys.exit(1)
-    files = expand_inputs(args.inputs, output)
-    if not files:
-        print("[エラー] 入力 DB が見つかりません", file=sys.stderr)
-        sys.exit(1)
-    try:
-        random_flags = ask_random(files, output, args.random, args.not_random)
-    except MergeError as e:
-        print(f"[エラー] {e}", file=sys.stderr)
-        sys.exit(1)
 
-    out_dir = os.path.dirname(output)
-    os.makedirs(out_dir, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(prefix=".merge_tmp_", suffix=".db", dir=out_dir)
-    os.close(fd)
-    os.remove(tmp)
-
-    try:
-        out = sqlite3.connect(tmp, isolation_level=None)
-        out.execute("PRAGMA foreign_keys = ON")
-        later = None
-        base_sig = None
-        seen_hash = {}
-        providers = {}
-        summary = []
-        dd = Dedup()
-        total_kept = total_replaced = 0
-
-        for path in files:
-            name = os.path.basename(path)
-            print(f"■ {name}")
-            src = sqlite3.connect(pathlib.Path(path).as_uri() + "?mode=ro", uri=True)
+def load_inputs(files):
+    """入力ファイルをすべて確認し、エクスポートした日時が古い順に並べて返す"""
+    inputs, seen_hash = [], {}
+    for path in files:
+        name = os.path.basename(path)
+        if not os.path.isfile(path):
+            raise MergeError(f"入力 DB が見つかりません: {path}")
+        src = open_readonly(path)
+        try:
             tables = table_names(src)
             if "mails" not in tables:
                 raise MergeError(f"{name}: mails テーブルがありません")
+            if RANDOM_COL in columns(src, "mails"):
+                raise MergeError(f"{name}: 統合DBは入力にできません（mails に {RANDOM_COL} 列があります）")
             left = src.execute(HASHED_CHECK_SQL).fetchone()[0]
             if left:
                 raise MergeError(f"{name}: 件名がハッシュ値になっていない、または本文が残っているメールが "
                                  f"{left} 件あります。最新の export_without_text.py でエクスポートしてください")
-            digest = sha256_file(path)
-            if digest in seen_hash:
-                warn(f"{seen_hash[digest]} と同一ファイルのためスキップします")
-                src.close()
-                continue
-            seen_hash[digest] = name
             meta = dict(src.execute("SELECT key, value FROM export_meta")) if "export_meta" in tables else {}
-            label = meta.get("worker_name") or meta.get("label") or os.path.splitext(name)[0]
             if meta.get("subject") != "sha256":
                 raise MergeError(f"{name}: 件名をハッシュ値にしていない古い形式のエクスポートです。"
                                  f"git pull してから export_without_text.py でエクスポートし直してください")
-            if "worker_name" not in meta:
-                warn("提供者（作業者）の情報がありません。最新の export_without_text.py で作り直してください")
-
-            if later is None:
-                later = create_output(out, src)
-                base_sig = {t: col_signature(out, t) for t in table_names(out)}  # is_random を足す前の定義
-                if RANDOM_COL in columns(out, "mails"):
-                    raise MergeError(f"{name}: mails に既に {RANDOM_COL} 列があります。"
-                                     f"統合済みの DB は入力にできません")
-                out.execute(ADD_RANDOM_COL_SQL)
-
-            extra = tables - KNOWN
-            if extra:
-                warn(f"統合対象外のテーブルがあります（無視）: {', '.join(sorted(extra))}")
-
-            def use_cols(table):
-                if table not in tables:
-                    return None
-                sc, oc = columns(src, table), columns(out, table)
-                if col_signature(src, table) != base_sig.get(table):
-                    diff = sorted(set(sc) ^ set(oc))
-                    warn(f"{table} の列定義が 1 つ目の DB と異なります" + (f"（差: {', '.join(diff)}）" if diff else ""))
-                return [c for c in sc if c in oc]
-
-            out.execute("BEGIN")
-            idmap = {t: {} for t in [m[0] for m in MASTERS] + [d[0] for d in DATA]}
-            for table, pk, nk, fks in MASTERS:
-                cols = use_cols(table)
-                if cols is not None:
-                    merge_master(out, src, table, pk, nk, fks, idmap, label, cols)
-            if use_cols("ginza_labels") is not None:
-                merge_ginza(out, src, idmap, label, use_cols("ginza_labels"))
-            if use_cols("source_mailboxes") is not None:
-                merge_mailboxes(out, src, idmap, label, use_cols("source_mailboxes"))
-
-            counts = {}
-            dd.reset()
-            for table, pk, fks in DATA:
-                cols = use_cols(table)
-                if cols is None:
-                    counts[table] = 0
-                elif table == "mails":
-                    cols = [c for c in cols if c != RANDOM_COL]
-                    counts[table] = merge_mails(out, src, fks, idmap, label, cols, dd, random_flags[path])
-                else:
-                    counts[table] = merge_data(out, src, table, pk, fks, idmap, label, cols, dd)
-
-            if "worker_name" in meta:
-                if label in providers:
-                    warn(f"作業者「{label}」のファイルが複数あります（{providers[label]} と {name}）。"
-                         f"古いファイルが残っていないか確認してください")
-                providers.setdefault(label, name)
-            out.execute("COMMIT")
+        except sqlite3.DatabaseError as e:
+            raise MergeError(f"{name}: 読み込めません（{e}）")
+        finally:
             src.close()
-            summary.append((label, name, counts))
-            print(f"  提供者: {label}")
-            print(f"  ランダムに取得: {'はい' if random_flags[path] else 'いいえ'}")
-            print(f"  メール {counts['mails']} 件 / 加工済み {counts['processed_mails']} 件 / "
-                  f"確認履歴 {counts['reviews']} 件 を追加")
-            if dd.kept or dd.replaced:
-                print(f"  重複 {dd.kept + dd.replaced} 件: 統合済みのメールを残した {dd.kept} 件 / "
-                      f"このファイルのメールに置き換えた {dd.replaced} 件")
-            if dd.random_diff:
-                print(f"  [要確認] 重複したメールのうち {dd.random_diff} 件は、ランダムに取得したかが統合済みのメールと異なります"
-                      f"（残した方の値を採用）")
-            if dd.aug_skipped:
-                print(f"  水増しの対応（augmentation_results）{dd.aug_skipped} 件は、生成メールが重複したため取り込みませんでした")
-            total_kept += dd.kept
-            total_replaced += dd.replaced
+        digest = sha256_file(path)
+        if digest in seen_hash:
+            warn(f"{name} は {seen_hash[digest]} と同一ファイルのためスキップします")
+            continue
+        seen_hash[digest] = name
+        inputs.append({
+            "path": path, "name": name, "tables": tables,
+            "label": meta.get("worker_name") or meta.get("label") or os.path.splitext(name)[0],
+            "has_worker": "worker_name" in meta,
+            "exported_at": meta.get("exported_at") or ""})
+    return sorted(inputs, key=lambda i: i["exported_at"])
 
-        if later is None:
-            raise MergeError("統合できる DB がありませんでした")
 
-        for typ, name, sql in later:  # インデックス・ビュー・トリガーは最後に作る
+def check_target(path):
+    """既にある統合先が使えるか確認し、{"mails": 件数, "random": ランダム取得の件数 or None（列が無い）} を返す"""
+    con = open_readonly(path)
+    try:
+        tables = table_names(con)
+        if "mails" not in tables:
+            raise MergeError(f"統合先に mails テーブルがありません: {path}")
+        if "export_meta" in tables:
+            raise MergeError(f"統合先がエクスポートファイルです: {path}\n"
+                             f"-o には統合DB（例: db/merged.db）を指定してください")
+        if con.execute(HASHED_CHECK_SQL).fetchone()[0]:
+            raise MergeError(f"統合先に、加工前の件名か本文が残っています: {path}\n"
+                             f"各自の mails.db ではなく、統合DB（例: db/merged.db）を指定してください")
+        mails = con.execute("SELECT COUNT(*) FROM mails").fetchone()[0]
+        n_random = None
+        if RANDOM_COL in columns(con, "mails"):
+            n_random = con.execute(f"SELECT COUNT(*) FROM mails WHERE {RANDOM_COL} = 1").fetchone()[0]
+        return {"mails": mails, "random": n_random}
+    except sqlite3.DatabaseError as e:
+        raise MergeError(f"統合先を読み込めません: {path}（{e}）")
+    finally:
+        con.close()
+
+
+def file_state(path):
+    """統合中にほかのプログラムが書き換えていないか確かめるための目印"""
+    if not os.path.exists(path):
+        return None
+    st = os.stat(path)
+    return st.st_mtime_ns, st.st_size
+
+
+def choose(prompt, answers):
+    while True:
+        try:
+            value = input(prompt).strip().lower()
+        except EOFError:
+            raise MergeError("入力が途中で終わりました")
+        if value in answers:
+            return answers[value]
+        print("  選択肢の中から入力してください")
+
+
+def decide_is_random(given, target):
+    """今回新しく追加するメールの is_random を決める（given が None なら画面で尋ねる）"""
+    is_random = given
+    if is_random is None:
+        if not sys.stdin.isatty():
+            raise MergeError("--is-random 0（非ランダム取得）か --is-random 1（ランダム取得）を指定してください")
+        print("今回新しく追加するメールは、どちらの方法で取得したものですか？")
+        print("（統合DBに既にあるメールの区別は変わりません）")
+        for value, name in RANDOM_LABELS.items():
+            print(f"  {value}: {name}")
+        is_random = choose("番号を入力 [0/1]: ", {"0": 0, "1": 1})
+    print(f"新しく追加するメール: {RANDOM_LABELS[is_random]}（{RANDOM_COL}={is_random}）")
+    if is_random == 1 and target is None:
+        warn("統合DBを新しく作るので、全メールがランダム取得になります。"
+             "非ランダム取得分がある場合は、先にそちらを統合してください")
+        if given is None and not choose("このまま続けますか？ [y/n]: ", {"y": True, "n": False}):
+            raise MergeError("中止しました")
+    if is_random == 0 and target is not None and target["random"]:
+        warn(f"統合DBには既にランダム取得のメールが {target['random']} 件あります。"
+             f"ランダム取得分を追加するときは 1 を選んでください")
+    return is_random
+
+
+# ---------------------------------------------------------------- 統合先の準備と仕上げ
+def create_tables(out, src):
+    """1 つ目の入力ファイルと同じ定義でテーブルを作る。インデックスなどの SQL は最後に実行するので返す"""
+    later = []
+    for typ, name, table, sql in src.execute(
+            "SELECT type, name, tbl_name, sql FROM sqlite_master "
+            "WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid").fetchall():
+        if table in NOT_MERGED:
+            continue
+        if typ == "table":
+            out.execute(sql)
+        else:
+            later.append(sql)
+    out.execute(f"PRAGMA user_version = {int(src.execute('PRAGMA user_version').fetchone()[0])}")
+    return later
+
+
+def merge_file(out, item, is_random):
+    """入力ファイル 1 つを統合先に入れる"""
+    print(f"■ {item['name']}")
+    print(f"  提供者: {item['label']}")
+    if not item["has_worker"]:
+        warn("提供者（作業者）の情報がありません。最新の export_without_text.py で作り直してください")
+    extra = item["tables"] - MERGED - NOT_MERGED
+    if extra:
+        warn(f"統合対象外のテーブルがあります（無視）: {', '.join(sorted(extra))}")
+
+    src = open_readonly(item["path"])
+    try:
+        cols = {}  # 表 -> 両方にある列（入力に無い表は None）
+        for table in MERGED:
+            if table not in item["tables"]:
+                cols[table] = None
+                continue
+            if table not in table_names(out):  # 前に統合したときは無かった表
+                out.execute(src.execute("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+                                        (table,)).fetchone()[0])
+            theirs = [c for c in col_signature(out, table) if (table, c[0]) != ("mails", RANDOM_COL)]
+            mine = col_signature(src, table)
+            if mine != theirs:
+                diff = sorted({c[0] for c in mine} ^ {c[0] for c in theirs})
+                warn(f"{table} の列定義が統合先と異なります" + (f"（差: {', '.join(diff)}）" if diff else ""))
+            names = {c[0] for c in theirs}
+            cols[table] = [c[0] for c in mine if c[0] in names]
+
+        out.execute("BEGIN")
+        idmap = {t: {} for t in MERGED}
+        for table, pk, nk, fks in MASTERS:
+            if cols[table] is not None:
+                merge_master(out, src, table, pk, nk, fks, idmap, item["label"], cols[table])
+        if cols["ginza_labels"] is not None:
+            merge_ginza(out, src, idmap, item["label"], cols["ginza_labels"])
+        if cols["source_mailboxes"] is not None:
+            merge_mailboxes(out, src, idmap, item["label"], cols["source_mailboxes"])
+
+        fm = FileMerge(out, src, idmap, item["label"], is_random)
+        fm.mails(cols["mails"])
+        if cols["source_llm_configs"] is not None:
+            fm.llm_configs(cols["source_llm_configs"], cols["augmentation_results"])
+        if cols["augmentation_results"] is not None:
+            fm.llm_results(cols["augmentation_results"])
+        fm.processed(cols["processed_mails"])
+        if cols["ml_features"] is not None:
+            fm.children("ml_features", "ml_features_id", ("processed_id",), cols["ml_features"])
+        fm.children("reviews", "review_id", ("mail_id", "processed_id", "check_item_id"), cols["reviews"])
+        out.execute("COMMIT")
+        fm.report()
+    finally:
+        src.close()
+
+
+def build(tmp, output, append, inputs, is_random):
+    """一時ファイル tmp に統合結果を作り、集計 [(is_random, malicious_label, 件数, ok の件数)] を返す"""
+    out = sqlite3.connect(tmp, isolation_level=None)
+    try:
+        later = []
+        first = open_readonly(output if append else inputs[0]["path"])
+        try:
+            if append:
+                first.backup(out)
+            else:
+                later = create_tables(out, first)
+        finally:
+            first.close()
+        out.execute("PRAGMA foreign_keys = ON")
+        if RANDOM_COL not in columns(out, "mails"):
+            out.execute(ADD_RANDOM_COL_SQL)
+            if append:
+                print(f"統合DBに {RANDOM_COL} 列を追加しました（既にあるメールはすべて {RANDOM_LABELS[0]}=0）")
+        existing_tables = table_names(out)
+        work = [(f"_merge_{t}_{c}", t, c) for t, c in WORK_INDEXES if t in existing_tables]
+        for name, table, col in work:
+            out.execute(f"CREATE INDEX {q(name)} ON {q(table)} ({q(col)})")
+
+        providers = {}
+        for item in inputs:
+            if item["has_worker"]:
+                if item["label"] in providers:
+                    warn(f"作業者「{item['label']}」のファイルが複数あります（{providers[item['label']]} と "
+                         f"{item['name']}）。古いファイルが残っていないか確認してください")
+                providers.setdefault(item["label"], item["name"])
+            merge_file(out, item, is_random)
+
+        for name, _, _ in work:
+            out.execute(f"DROP INDEX {q(name)}")
+        for sql in later:  # インデックス・ビュー・トリガーは最後に作る
             out.execute(sql)
 
-        fk = out.execute("PRAGMA foreign_key_check").fetchall()
-        if fk:
-            raise MergeError(f"統合後に外部キー違反が {len(fk)} 件あります: {fk[:5]}")
+        broken = out.execute("PRAGMA foreign_key_check").fetchall()
+        if broken:
+            raise MergeError(f"統合後に外部キー違反が {len(broken)} 件あります: {broken[:5]}")
         ok = out.execute("PRAGMA integrity_check").fetchone()[0]
         if ok != "ok":
             raise MergeError(f"integrity_check: {ok}")
-
-        remaining = out.execute("SELECT COUNT(*) FROM mails").fetchone()[0]
-        n_random = out.execute(f"SELECT COUNT(*) FROM mails WHERE {RANDOM_COL} = 1").fetchone()[0]
         out.execute("PRAGMA journal_mode = DELETE")
+        return out.execute(f"""
+            WITH ok AS (
+                SELECT DISTINCT COALESCE(r.mail_id, p.mail_id) AS mail_id
+                FROM reviews r LEFT JOIN processed_mails p ON p.processed_id = r.processed_id
+                WHERE r.review_status = 'ok')
+            SELECT m.{RANDOM_COL}, m.malicious_label, COUNT(*), COUNT(ok.mail_id)
+            FROM mails m LEFT JOIN ok ON ok.mail_id = m.mail_id GROUP BY 1, 2""").fetchall()
+    finally:
         out.close()
-        os.replace(tmp, output)
-    except (MergeError, sqlite3.Error) as e:
-        try:
-            out.close()
-        except Exception:
-            pass
-        for p in (tmp, tmp + "-journal"):
+
+
+def replace_output(tmp, output, state):
+    """統合先を統合結果に置き換える。元の統合先があればバックアップを残し、そのパスを返す"""
+    if file_state(output) != state or any(os.path.exists(output + s) for s in ("-wal", "-journal")):
+        raise MergeError("統合先をほかのプログラムが使っています。確認画面などを終了してから、やり直してください")
+    backup = None
+    if state is not None:
+        stem, ext = os.path.splitext(output)
+        backup = f"{stem}_backup_{datetime.datetime.now():%Y%m%d_%H%M%S}{ext}"
+        shutil.copy2(output, backup)
+    os.replace(tmp, output)
+    return backup
+
+
+def print_totals(totals):
+    count = {(r, m): (n, ok) for r, m, n, ok in totals}
+    print(f"  メール合計 {sum(n for n, _ in count.values())} 件")
+    for r, name in RANDOM_LABELS.items():
+        parts = []
+        for m, kind in ((0, "良性"), (1, "迷惑")):
+            n, ok = count.get((r, m), (0, 0))
+            parts.append(f"{kind} {n} 件（うち ok {ok} 件）")
+        print(f"    {name}（{RANDOM_COL}={r}）: {' / '.join(parts)}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="エクスポート済み DB を 1 つの統合 DB にまとめます。", allow_abbrev=False)
+    ap.add_argument("inputs", nargs="+", help="エクスポート済み DB ファイル、またはそれらが入ったフォルダ")
+    ap.add_argument("-o", "--output", required=True, help="統合先 DB ファイル（あれば追加、無ければ新しく作る）")
+    ap.add_argument("--is-random", type=int, choices=(0, 1),
+                    help="新しく追加するメールの取得方法（0: 非ランダム取得 / 1: ランダム取得）。省略時は画面で尋ねる")
+    ap.add_argument("--force", action="store_true", help="統合先が既にあっても、追加せずに最初から作り直す")
+    args = ap.parse_args()
+
+    output = os.path.abspath(args.output)
+    tmp = None
+    try:
+        state = file_state(output)
+        target = check_target(output) if state is not None else None
+        if target is not None and args.force:
+            print(f"統合先を作り直します（元の {target['mails']} 件は引き継ぎません）: {output}")
+            target = None
+        elif target is not None:
+            print(f"統合先に追加します（現在 {target['mails']} 件）: {output}")
+        else:
+            print(f"統合先を新しく作ります: {output}")
+        files = expand_inputs(args.inputs, output)
+        if not files:
+            raise MergeError(f"入力 DB が見つかりません: {', '.join(args.inputs)}")
+        inputs = load_inputs(files)
+        print("統合するファイル:")
+        for item in inputs:
+            print(f"  {item['name']}（エクスポート日時: {item['exported_at'] or '不明'}）")
+        is_random = decide_is_random(args.is_random, target)
+        print()
+
+        os.makedirs(os.path.dirname(output), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".merge_tmp_", suffix=".db", dir=os.path.dirname(output))
+        os.close(fd)
+        totals = build(tmp, output, target is not None, inputs, is_random)
+        backup = replace_output(tmp, output, state)
+    except (MergeError, sqlite3.Error, OSError) as e:
+        kept = "統合DBは元のままです" if os.path.exists(output) else "統合DBは作成していません"
+        print(f"[エラー] {e}\n統合を中止しました（{kept}）", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit("\n中断しました（統合DBは変更していません）")
+    finally:
+        for p in (tmp, f"{tmp}-journal") if tmp else ():
             if os.path.exists(p):
                 os.remove(p)
-        print(f"[エラー] {e}\n統合を中止しました（出力は作成していません）", file=sys.stderr)
-        sys.exit(1)
 
     print(f"\n統合しました: {output}")
-    print(f"  {len(summary)} ファイル / メール合計 {remaining} 件"
-          f"（ランダムに取得 {n_random} 件 / それ以外 {remaining - n_random} 件）")
-    if total_kept or total_replaced:
-        print(f"  重複で 1 件にまとめたメール: {total_kept + total_replaced} 件")
+    print_totals(totals)
+    if backup:
+        print(f"  統合前のバックアップ: {backup}")
 
 
 if __name__ == "__main__":

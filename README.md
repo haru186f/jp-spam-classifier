@@ -160,7 +160,8 @@ python spam_stats.py run --since 2026-12-10 --db db/test.db --out data/test
 | spam_stats_db.py | 集計用DBの読み書き |
 | config.py | 取得条件の上限と既定値、フォルダ、DBの場所、GiNZAの設定などの設定 |
 | export_without_text.py | 共有用エクスポート。`mails` の件名・本文を消したDBのコピーを作る |
-| merge_exports.py | エクスポート済みDBを1つに統合する（IDを振り直し、外部キーを付け替える） |
+| merge_exports.py | エクスポート済みDBを1つの統合DBにまとめる（追加・更新、ランダム取得かどうかの区別） |
+| review_progress.py | 確認状況が `ok` の件数を目標件数と比べて表示する |
 | schema.sql | テーブル定義と作業者の登録 |
  
 ## DBの共有と統合
@@ -185,29 +186,55 @@ python export_without_text.py db/mails.db
 **まとめ役: 統合**
 
 ```
-python merge_exports.py db/exports -o db/merged.db
+python merge_exports.py db/exports/non_random -o db/merged.db   # 最初: 非ランダム取得分
+python merge_exports.py db/exports/random -o db/merged.db       # その後: ランダム取得分を追加
 ```
 
-- フォルダを指定すると中の `*.db` をすべて読む。ファイルを並べて指定してもよい。
-- 統合の前に、入力DBごとに「ランダムに取得したメールか」を y / n で尋ねる。`--random`・`--not-random` で指定したDBは尋ねない（ファイル・フォルダ・ワイルドカードを指定でき、何度でも書ける）。画面で答えられないとき（パイプ・リダイレクトなど）は、全DBをどちらかで指定しておく。
-  ```
-  python merge_exports.py db/exports -o db/merged.db --random "db/exports/*大川*.db" --not-random "db/exports/*近藤*.db"
-  ```
-- 統合先の `mails` に `is_random` 列（`INTEGER NOT NULL`、ランダムに取得したメール=1・それ以外=0）を追加する。入力DB（各自のDB・エクスポート）は変更しない。
-  - 重複で1件にまとめたメールは、残した方のDBの値になる。値が違ったときは画面に `[要確認]` と件数を出す。
-- 統合先のテーブル・列・制約・インデックスは元のDBと同じ（1つ目のファイルの定義をそのまま使う）。統合用のテーブルやファイルは追加しない（追加するのは上の `mails.is_random` 列だけ）。
+- フォルダを指定すると直下の `*.db` をすべて読む。ファイルを並べて指定してもよい。エクスポートした日時が古い順に読む。
+- 統合先が無ければ新しく作り、あれば追加する。`--force` を付けると、追加せずに最初から作り直す（全メールの `is_random` が同じ値になる）。
+- 最初に1回だけ、今回新しく追加するメールが 0（非ランダム取得）か 1（ランダム取得）かを尋ねる。`--is-random 0`・`--is-random 1` で指定すれば尋ねない（パイプなど画面で答えられないときは必須）。
+- 作業は一時ファイルで行い、成功したら統合先を置き換える。元の統合先は `merged_backup_<日時>.db` として残す。途中でエラーになったら、統合先は元のまま。
+- 件名がハッシュ値になっていないDB・本文が残っているDB（エクスポートしていないDB、古い形式のエクスポート）は、入力にも統合先にも使えない。
+
+`mails.is_random`（`INTEGER NOT NULL`、ランダム取得=1・非ランダム取得=0）
+
+- 統合先の `mails` にだけある列。各自のDB・エクスポートには無い（変更しない）。
+- 新しく追加するメール（INSERT）は、良性・迷惑とも最初に選んだ値にする。既にあるメール（UPDATE）の値は変えない。両方の方法で取得したメールは、先に統合した方の値になるので、非ランダム取得分を先に統合する。
+- この列が無い統合先には列を追加し、既にあるメールはすべて 0 にする。
+
+既にあるメールの更新
+
+- 同じメールかどうかは `mails` の `UNIQUE(subject, from_address)`（件名はハッシュ値）で見分ける。件名か送信元アドレスが NULL のメールは、受信日時・抽出元・抽出者・抽出日時もすべて同じなら同じメールとみなす。
+- `mail_id`・`processed_id` を変えずに、`mails`（ジャンルなど）・`processed_mails`・`ml_features`・`reviews` を更新する。
+- 同じ人（`extracted_by` が同じ）のメールは、確認日時（`reviews.reviewed_at`）が新しい方の内容にする。同じならファイルの内容にする。
+- 別の人のメールは ① 確認済み（`reviews.review_status` が `ok`・`ng`・`保留`。そのメール、またはその `processed_mails` に付いたレビュー）の方 → ② 同じなら `mails.extracted_at` が古い方 → ③ それも同じなら統合先にある方の内容にする。両方確認済みで確認状況が違うときは、画面に `[要確認]` を出す。
+- 統合先で作った加工段階（ファイルに無い `stage_id`）と `ml_features` は残す。元の文章が変わったときは、作り直すよう警告する。
+- `source_llm_configs.base_mail_id` は統合先のメールに付け替える。生成メールが重複して既存のものにまとめられたときは、その `augmentation_results` の行は取り込まない（`augmented_mail_id` の UNIQUE 制約のため）。
+
+そのほか
+
+- 統合先のテーブル・列・制約・インデックスは元のDBと同じ（最初に作るときの1つ目のファイルの定義を使う）。追加するのは `mails.is_random` 列だけ。`random_review.py` が作る `mail_review_order`・`mail_auto_applied_rules` は統合しない。
 - `mail_id`・`processed_id` など連番のIDは統合先で振り直し、外部キーと `parent_processed_id` を付け替える。
 - マスタ（`workers`・`companies`・`mail_sources` など）は名前で突き合わせる。名前が同じなら既存のIDを使い、無ければ元のIDのまま追加する（使用済みなら新しいIDにして警告）。
-- 件名がハッシュ値になっていないDB・本文が残っているDB（エクスポートしていないDB、古い形式のエクスポート）は受け付けない。
 - 同じファイルが2つあれば片方をスキップし、同じ作業者のファイルが複数あれば警告する（古いエクスポートの消し忘れ対策）。
-- 毎回まっさらな出力を作り直す。途中でエラーになったら出力は作らない。作り直すときは `--force`。
-- `mails` の `UNIQUE(subject, from_address)`（件名はハッシュ値）が統合先でも元と同じ基準で効く。別々のファイルで件名と送信元アドレスが同じメールは重複として1件だけ残す。件名か送信元アドレスが NULL のメールは重複とみなさない。
-  - 残すのは ① 確認済み（`reviews.review_status` が `ok`・`ng`・`保留`。そのメール、またはその `processed_mails` に付いたレビュー）の方 → ② 同じなら `mails.extracted_at` が古い方 → ③ それも同じなら先に統合された方。
-  - 残さなかった方の `processed_mails`・`ml_features`・`reviews` は取り込まない。後から来た方を残すときは、既にある `mail_id` を使ったまま中身を入れ替え、元の付随データを削除する。
-  - `source_llm_configs.base_mail_id` は残したメールに付け替える。生成メールが重複して既存のものにまとめられたときは、その `augmentation_results` の行は取り込まない（`augmented_mail_id` の UNIQUE 制約のため）。
-  - 両方確認済みで確認状況が違うときは、画面に `[要確認]` を出す。
-- 同じ人の古いエクスポートが混ざっても、上の規則で重複として1件にまとめられる。
 - `ml_features.cnn_image_dir` は各自のPCのパスのまま入る。
+
+## 確認の進み具合（review_progress.py）
+
+確認状況が `ok` のメールの件数を、1人あたりの目標（要件ジャンルごとに良性8件・悪性45件）と比べて表示する。DBは変更しない。
+
+```
+python review_progress.py
+python review_progress.py --since "2026-12-29 09:00:00"
+python review_progress.py --db db/merged.db --random --worker-id 6
+```
+
+| オプション | 内容 |
+|---|---|
+| `--db` | DBファイル（既定は `db/mails.db`） |
+| `--since` | この日時以降に取得したメールだけを数える。各自のDBでランダム取得分だけを見るときに使う |
+| `--random` | `is_random = 1` のメールだけを数える（統合DB用） |
+| `--worker-id` | この作業者が取得したメールだけを数える（統合DB用） |
 
 ## 動作の決まりごと
  
