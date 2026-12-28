@@ -109,6 +109,12 @@
       border-top: 4px solid #286bb4;
     }
     .empty { padding: 58px 20px; text-align: center; color: #667385; }
+    .start-screen { padding: 42px 24px; text-align: center; }
+    .start-screen h2 { margin: 0 0 10px; color: #24364c; font-size: 21px; }
+    .start-screen p { margin: 6px 0; color: #526176; line-height: 1.6; }
+    .start-screen .start-screen-note { color: #718096; font-size: 12px; }
+    .start-screen button { min-width: 190px; min-height: 44px; margin-top: 15px; }
+    .start-message { min-height: 20px; margin-top: 12px; color: #8a5b13; font-size: 12px; }
     .record-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
     .record-heading h2 { margin: 0; font-size: 19px; }
     .record-heading .sub { color: #647184; font-size: 12px; margin-top: 4px; }
@@ -150,7 +156,26 @@
     textarea { resize: vertical; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
     #originalBody, #processedBody { height: 64vh; min-height: 460px; max-height: 850px; font-size: 13px; }
     #originalBody { background: #f5f7fa !important; }
-    #processedBody { border: 2px solid #6c9dd2; background: #fff; }
+    .textarea-highlight-wrap { position: relative; width: 100%; }
+    #processedBodyHighlight {
+      position: absolute; z-index: 0; top: 2px; left: 2px;
+      overflow: hidden; box-sizing: border-box; padding: 9px 10px;
+      color: #202733; font-family: inherit; font-size: 13px; line-height: 1.7;
+      white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal;
+      pointer-events: none; tab-size: 4;
+    }
+    .auto-replaced-marker {
+      background: #ffec99; border-bottom: 1px solid #c18a00;
+      border-radius: 2px; box-decoration-break: clone; -webkit-box-decoration-break: clone;
+    }
+    .auto-marker-legend { display: flex; align-items: center; gap: 6px; margin-top: 5px; color: #6b5a28; font-size: 10px; }
+    .auto-marker-swatch { display: inline-block; width: 15px; height: 10px; border: 1px solid #c18a00; border-radius: 2px; background: #ffec99; }
+    #processedBody {
+      position: relative; z-index: 1; border: 2px solid #6c9dd2;
+      background: transparent; color: transparent; -webkit-text-fill-color: transparent;
+      caret-color: #202733;
+    }
+    #processedBody::selection { color: transparent; -webkit-text-fill-color: transparent; background: rgba(56, 119, 190, .25); }
     #processedBody:focus { border-color: #286bb4; outline: 3px solid #c5def8; }
 
     .review-heading { margin-bottom: 14px; padding-bottom: 11px; border-bottom: 1px solid #e3e9f0; }
@@ -199,11 +224,15 @@
     .rule-form-field { min-width: 0; }
     .rule-form-field.full { grid-column: 1 / -1; }
     .rule-form-field label { margin-bottom: 4px; font-size: 11px; }
+    .rule-form-field .rule-always-label { display: flex; align-items: center; gap: 7px; margin: 2px 0 4px; font-size: 11px; }
+    .rule-always-label input { width: auto; margin: 0; }
+    .rule-always-field small { display: block; color: #647468; font-size: 10px; line-height: 1.5; }
     .rule-form-field input, .rule-form-field select, .rule-form-field textarea {
       width: 100%; min-width: 0; border: 1px solid #b9cabe; border-radius: 6px;
       padding: 7px 8px; background: #fff; color: #25364b; font: inherit; font-size: 12px;
     }
     .rule-form-field textarea { min-height: 62px; resize: vertical; }
+    .rule-form-field .rule-always-label input { width: auto; min-width: 14px; padding: 0; border: 0; }
     .rule-form-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
     #addRuleButton { background: #286b45; color: #fff; border-color: #286b45; font-size: 12px; font-weight: 750; }
     #ruleMessage { margin-top: 7px; min-height: 16px; color: #23633c; font-size: 11px; }
@@ -296,7 +325,7 @@
 <body>
 <header>
   <h1>メール確認・編集</h1>
-  <p>未編集メールを表示し、OKで保存したタイミングで次のメールを抽選します。過去メールの再編集中も現在の抽選メールは保持されます。</p>
+  <p>最初に抽選対象を選択して開始します。メールはOKで保存したタイミングで次に抽選されます。過去メールの再編集中も現在の抽選メールは保持されます。</p>
 </header>
 
 <div class="page">
@@ -338,19 +367,21 @@
     <div id="recordList" class="completed-strip" aria-live="polite">
       <div class="completed-empty">登録済みメールはここに表示されます。クリックすると再編集できます。</div>
     </div>
+    <div class="keyboard-hint">編集済みメールを表示中は、入力欄以外で ← ／ → キーを押すと、現在の絞り込み結果の前後のメールへ移動できます。</div>
     <div class="filter-toolbar" style="grid-template-columns:minmax(220px,360px); margin-top:12px;">
       <div class="filter-field">
-        <label for="drawMaliciousFilter">次回抽選するメール</label>
+        <label for="drawMaliciousFilter">抽選対象のメール</label>
         <select id="drawMaliciousFilter">
+          <option value="" selected disabled>抽選対象を選択してください</option>
+          <option value="0">正常（良性）メールから抽選</option>
+          <option value="1">悪性（迷惑）メールから抽選</option>
           <option value="all">正常・悪性の両方から抽選</option>
-          <option value="1">悪性メールから抽選</option>
-          <option value="0">正常メールから抽選</option>
         </select>
       </div>
     </div>
-    <div class="muted" style="margin-top:4px;">この設定は次回の抽選に適用されます。現在表示中のメールは変更されず、OKを押した後に指定した種類から次のメールを抽選します。</div>
+    <div class="muted" style="margin-top:4px;">最初はここで選択した種類から抽選します。開始後に変更した場合は、現在のメールをOKで保存した後の次回抽選から反映されます。</div>
     <div id="selectionSummary" class="filter-summary">
-      要件ジャンルごとのOK件数が少ないものを優先し、同数の場合はランダムに選びます。
+      要件ジャンルは登録件数が少ないものを優先します。送信元ジャンルは登録件数が少ないほど選ばれやすくしますが、厳密には均等化しません。
     </div>
     <div id="genreChangeHint" class="genre-change-hint" hidden>
       要件ジャンルの変更は、今回OKを押した後の次回抽選に反映されます。
@@ -358,7 +389,15 @@
   </section>
 
   <main class="workspace">
-    <div id="emptyState" class="panel empty">メールを準備しています...</div>
+    <div id="emptyState" class="panel empty">初期データを読み込んでいます...</div>
+
+    <section id="startScreen" class="panel start-screen" aria-labelledby="startScreenTitle" hidden>
+      <h2 id="startScreenTitle">抽選を開始する</h2>
+      <p>上の「抽選対象のメール」から、最初に確認するメールの種類を選択してください。</p>
+      <p class="start-screen-note">「OK（抽選開始）」を押すと、選択した条件で未編集メールを1件抽選します。</p>
+      <button id="startDrawingButton" class="primary" type="button">OK（抽選開始）</button>
+      <div id="startMessage" class="start-message" role="status" aria-live="polite">抽選対象を選択してください。</div>
+    </section>
 
     <div id="editor" class="workspace-grid" hidden>
       <section class="panel compare-panel">
@@ -417,7 +456,11 @@
               <label for="processedBody">加工後メール本文</label>
               <span class="mode-tag edit-tag">編集できます</span>
             </div>
-            <textarea id="processedBody" spellcheck="false"></textarea>
+            <div class="textarea-highlight-wrap">
+              <div id="processedBodyHighlight" aria-hidden="true"></div>
+              <textarea id="processedBody" spellcheck="false"></textarea>
+            </div>
+            <div class="auto-marker-legend"><span class="auto-marker-swatch"></span>黄色のマーカー：常時適用ルールで自動置換された箇所</div>
           </div>
         </div>
 
@@ -440,7 +483,7 @@
           <div class="replacement-heading">
             <h3>よくある修正ルール</h3>
           </div>
-          <p class="replacement-note">フレーズまたは正規表現と置換後の文字列を登録します。「適用」で編集中のメールに反映し、右側の「OK（保存して次へ）」でDBへ保存します。</p>
+          <p class="replacement-note">フレーズまたは正規表現と置換後の文字列を登録します。「適用」で編集中のメールに反映します。「常時適用」を有効にすると、本文を表示したときにブラウザ側で自動置換し、置換箇所を黄色で示します。自動置換した本文は「保存」時にDBへ反映され、黄色のマーカー自体は保存されません。</p>
           <div class="rule-form-grid">
             <div class="rule-form-field">
               <label for="ruleName">ルール名</label>
@@ -468,6 +511,13 @@
                 <option value="subject">加工後件名</option>
                 <option value="both">加工後件名・本文の両方</option>
               </select>
+            </div>
+            <div class="rule-form-field full rule-always-field">
+              <label class="rule-always-label">
+                <input id="ruleAlwaysApply" type="checkbox">
+                常時適用（本文を表示したときに自動置換）
+              </label>
+              <small>常時適用は「加工後本文」または「加工後件名・本文の両方」を選んだルールで利用できます。自動置換した文字列は保存時にDBへ反映され、マーカー表示自体は保存されません。</small>
             </div>
           </div>
           <div class="rule-form-actions">
@@ -523,6 +573,11 @@
   let pendingRecord = null;
   let pendingDraft = null;
   let replacementRules = [];
+  let completedRecords = [];
+  let autoAppliedBodyRanges = [];
+  let currentAutoAppliedRuleIds = [];
+  let lastProcessedBodyValue = '';
+  let navigatingCompleted = false;
   let saving = false;
   const QUICK_DOCK_VISIBILITY_KEY = 'mailReview.quickRuleDockVisible';
 
@@ -563,6 +618,206 @@
     tag.className = `small-tag ${css}`.trim();
     tag.textContent = text;
     return tag;
+  }
+
+  function mergeRanges(ranges, textLength) {
+    const sorted = (ranges || [])
+      .map(range => ({ start: Math.max(0, Number(range.start) || 0), end: Math.min(textLength, Number(range.end) || 0) }))
+      .filter(range => range.end > range.start)
+      .sort((a, b) => a.start - b.start || a.end - b.end);
+    const merged = [];
+    for (const range of sorted) {
+      const last = merged[merged.length - 1];
+      if (last && range.start <= last.end) last.end = Math.max(last.end, range.end);
+      else merged.push({ ...range });
+    }
+    return merged;
+  }
+
+  function expandPythonReplacement(template, match) {
+    return String(template).replace(/\\g<([^>]+)>|\\([1-9]\d?)|\\\\|\\n|\\r|\\t/g, token => {
+      if (token.startsWith('\\g<')) {
+        const key = token.slice(3, -1);
+        if (key === '0') return match[0] || '';
+        if (/^\d+$/.test(key)) return match[Number(key)] || '';
+        return (match.groups && match.groups[key]) || '';
+      }
+      if (/^\\\d+$/.test(token)) return match[Number(token.slice(1))] || '';
+      if (token === '\\\\') return '\\';
+      if (token === '\\n') return '\n';
+      if (token === '\\r') return '\r';
+      if (token === '\\t') return '\t';
+      return token;
+    });
+  }
+
+  function buildClientRegex(rule) {
+    let pattern = String(rule.pattern);
+    let flags = 'g';
+    const inlineFlags = /^\(\?([ims]+)\)/.exec(pattern);
+    if (inlineFlags) {
+      for (const flag of inlineFlags[1]) if (!flags.includes(flag)) flags += flag;
+      pattern = pattern.slice(inlineFlags[0].length);
+    }
+    // Python形式の名前付きグループをJavaScript形式へ寄せる。
+    pattern = pattern
+      .replace(/\(\?P<([A-Za-z_]\w*)>/g, '(?<$1>')
+      .replace(/\(\?P=([A-Za-z_]\w*)\)/g, '\\k<$1>');
+    return new RegExp(pattern, flags);
+  }
+
+  function mapOldPosition(position, bias, changes) {
+    let delta = 0;
+    for (const change of changes) {
+      const newStart = change.start + delta;
+      const newEnd = newStart + change.replacementLength;
+      if (position < change.start) return position + delta;
+      if (position === change.start) return newStart;
+      if (position < change.end) return bias === 'right' ? newEnd : newStart;
+      delta += change.replacementLength - (change.end - change.start);
+    }
+    return position + delta;
+  }
+
+  function applyClientRuleWithMarks(text, oldRanges, rule) {
+    const matches = [];
+    if (rule.mode === 'phrase') {
+      const phrase = String(rule.pattern);
+      if (!phrase) return { text, ranges: oldRanges, count: 0 };
+      let cursor = 0;
+      while (cursor <= text.length - phrase.length) {
+        const index = text.indexOf(phrase, cursor);
+        if (index < 0) break;
+        matches.push({ start: index, end: index + phrase.length, original: phrase, replacement: String(rule.replacement) });
+        cursor = index + phrase.length;
+      }
+    } else if (rule.mode === 'regex') {
+      const regex = buildClientRegex(rule);
+      let match;
+      while ((match = regex.exec(text)) !== null) {
+        matches.push({
+          start: match.index,
+          end: match.index + match[0].length,
+          original: match[0],
+          replacement: expandPythonReplacement(rule.replacement, match),
+        });
+        if (match[0].length === 0) regex.lastIndex += 1;
+      }
+    } else {
+      return { text, ranges: oldRanges, count: 0 };
+    }
+
+    if (!matches.length) return { text, ranges: oldRanges, count: 0 };
+
+    let output = '';
+    let cursor = 0;
+    const changes = [];
+    const newRanges = [];
+    for (const match of matches) {
+      output += text.slice(cursor, match.start);
+      const outputStart = output.length;
+      output += match.replacement;
+      const outputEnd = output.length;
+      changes.push({ start: match.start, end: match.end, replacementLength: match.replacement.length });
+      if (match.replacement !== match.original && outputEnd > outputStart) {
+        newRanges.push({ start: outputStart, end: outputEnd });
+      }
+      cursor = match.end;
+    }
+    output += text.slice(cursor);
+
+    const movedOldRanges = (oldRanges || []).map(range => ({
+      start: mapOldPosition(range.start, 'left', changes),
+      end: mapOldPosition(range.end, 'right', changes),
+    }));
+    return {
+      text: output,
+      ranges: mergeRanges([...movedOldRanges, ...newRanges], output.length),
+      count: matches.filter(match => match.replacement !== match.original).length,
+    };
+  }
+
+  function applyAlwaysRulesToBody(sourceText, previouslyAppliedRuleIds = []) {
+    let text = String(sourceText ?? '');
+    let ranges = [];
+    let count = 0;
+    const errors = [];
+    const appliedRuleIds = new Set(previouslyAppliedRuleIds || []);
+    for (const rule of replacementRules) {
+      if (!rule.always_apply || !['body', 'both'].includes(rule.target) || appliedRuleIds.has(rule.id)) continue;
+      try {
+        const result = applyClientRuleWithMarks(text, ranges, rule);
+        text = result.text;
+        ranges = result.ranges;
+        count += result.count;
+        if (result.count > 0) appliedRuleIds.add(rule.id);
+      } catch (error) {
+        errors.push(`${rule.name}: ${error.message}`);
+      }
+    }
+    return { text, ranges, count, errors, appliedRuleIds: Array.from(appliedRuleIds) };
+  }
+
+  function syncBodyHighlightLayout() {
+    const textarea = $('processedBody');
+    const layer = $('processedBodyHighlight');
+    if (!textarea || !layer) return;
+    layer.style.width = `${textarea.clientWidth}px`;
+    layer.style.height = `${textarea.clientHeight}px`;
+    layer.scrollTop = textarea.scrollTop;
+    layer.scrollLeft = textarea.scrollLeft;
+  }
+
+  function renderBodyHighlight() {
+    const textarea = $('processedBody');
+    const layer = $('processedBodyHighlight');
+    if (!textarea || !layer) return;
+    const text = textarea.value;
+    const ranges = mergeRanges(autoAppliedBodyRanges, text.length);
+    layer.replaceChildren();
+    let cursor = 0;
+    for (const range of ranges) {
+      if (range.start > cursor) layer.appendChild(document.createTextNode(text.slice(cursor, range.start)));
+      const marker = document.createElement('mark');
+      marker.className = 'auto-replaced-marker';
+      marker.textContent = text.slice(range.start, range.end);
+      layer.appendChild(marker);
+      cursor = range.end;
+    }
+    if (cursor < text.length) layer.appendChild(document.createTextNode(text.slice(cursor)));
+    // textareaと同じ改行末尾を確保し、最後の行の高さを揃える。
+    if (text.endsWith('\n')) layer.appendChild(document.createTextNode('\n'));
+    syncBodyHighlightLayout();
+  }
+
+  function adjustMarkersAfterManualEdit(previousText, nextText) {
+    if (previousText === nextText) return;
+    let prefix = 0;
+    while (prefix < previousText.length && prefix < nextText.length && previousText[prefix] === nextText[prefix]) prefix++;
+    let suffix = 0;
+    while (
+      suffix < previousText.length - prefix && suffix < nextText.length - prefix &&
+      previousText[previousText.length - 1 - suffix] === nextText[nextText.length - 1 - suffix]
+    ) suffix++;
+    const oldChangedEnd = previousText.length - suffix;
+    const newChangedEnd = nextText.length - suffix;
+    const delta = newChangedEnd - oldChangedEnd;
+    const adjusted = [];
+    for (const range of autoAppliedBodyRanges) {
+      if (range.end <= prefix) {
+        adjusted.push({ ...range });
+      } else if (range.start >= oldChangedEnd) {
+        adjusted.push({ start: range.start + delta, end: range.end + delta });
+      } else {
+        if (range.start < prefix) adjusted.push({ start: range.start, end: prefix });
+        if (range.end > oldChangedEnd) {
+          adjusted.push({ start: newChangedEnd, end: range.end + delta });
+        }
+      }
+    }
+    autoAppliedBodyRanges = mergeRanges(adjusted, nextText.length);
+    lastProcessedBodyValue = nextText;
+    renderBodyHighlight();
   }
 
   async function api(url, options = {}) {
@@ -652,13 +907,13 @@
       source_genre_id: $('completedSourceFilter').value,
     });
     const data = await api(`/api/completed?${params.toString()}`);
-    renderCompleted(data.records || []);
+    completedRecords = (data.records || []).filter(record => record.sequence_no !== null && record.sequence_no !== undefined);
+    renderCompleted(completedRecords);
   }
 
   function renderCompleted(records) {
     const list = $('recordList');
     list.replaceChildren();
-    records = records.filter(record => record.sequence_no !== null && record.sequence_no !== undefined);
     $('totalCount').textContent = `${records.length}件`;
     if (!records.length) {
       const empty = document.createElement('div');
@@ -672,6 +927,7 @@
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'completed-item';
+      item.dataset.processedId = String(record.processed_id);
       item.classList.toggle('active', currentRecord && String(currentRecord.processed_id) === String(record.processed_id));
       item.addEventListener('click', () => loadPastRecord(record.processed_id));
       const top = document.createElement('div');
@@ -702,6 +958,7 @@
   }
 
   async function loadNext() {
+    $('startScreen').hidden = true;
     $('emptyState').hidden = false;
     $('emptyState').textContent = 'メールを準備しています...';
     $('editor').hidden = true;
@@ -710,32 +967,66 @@
     const data = await api(`/api/next?malicious_label=${encodeURIComponent(filter)}`);
     if (!data.record) {
       pendingRecord = null;
+      pendingDraft = null;
       $('returnCurrentButton').hidden = true;
-      $('selectionSummary').textContent = '未編集メールはありません。';
-      showEmpty('すべての対象メールの編集が完了しました。');
+      $('selectionSummary').textContent = '選択した抽選条件に該当する未編集メールはありません。';
+      showStartScreen('選択した種類の未編集メールはありません。抽選対象を変更して、もう一度開始してください。');
       return false;
     }
     const group = data.selected_genre;
     const filterLabel = filter === '1' ? '悪性メール' : filter === '0' ? '良性メール' : '悪性・良性メール';
+    const sourceGroup = data.selected_source_genre;
     $('selectionSummary').textContent =
-      `抽選対象：${filterLabel}｜残り ${data.remaining} 件｜今回の要件ジャンル：${group.name}（OK済み ${group.completed_count} 件／未編集 ${group.remaining_count} 件）。` +
-      '同数のジャンルが複数ある場合は、その中からランダムに選びます。次回抽選の種類は上の設定で変更できます。';
+      `抽選対象：${filterLabel}｜残り ${data.remaining} 件｜要件ジャンル：${group.name}（登録済み ${group.completed_count} 件／未編集 ${group.remaining_count} 件）` +
+      (sourceGroup
+        ? `｜送信元ジャンル：${sourceGroup.name}（抽選条件内の登録済み ${sourceGroup.completed_count} 件）`
+        : '') +
+      '。要件ジャンルは登録件数が少ないものを優先し、送信元ジャンルは登録件数が少ないほど選ばれやすくなる確率調整を行います（厳密な均等化ではありません）。';
     pendingRecord = data.record;
     pendingDraft = null;
     selectRecord(data.record);
     return true;
   }
 
+  function showStartScreen(message = '抽選対象を選択してください。') {
+    $('editor').hidden = true;
+    $('emptyState').hidden = true;
+    $('startScreen').hidden = false;
+    $('startMessage').textContent = message;
+    currentRecord = null;
+    autoAppliedBodyRanges = [];
+    currentAutoAppliedRuleIds = [];
+    lastProcessedBodyValue = '';
+    renderBodyHighlight();
+    renderRules();
+  }
+
   function showEmpty(message) {
+    $('startScreen').hidden = true;
     $('editor').hidden = true;
     $('emptyState').hidden = false;
     $('emptyState').textContent = message;
     currentRecord = null;
+    autoAppliedBodyRanges = [];
+    currentAutoAppliedRuleIds = [];
+    lastProcessedBodyValue = '';
+    renderBodyHighlight();
     renderRules();
   }
 
-  function selectRecord(record) {
+  function selectRecord(record, options = {}) {
+    // 矢印キー移動では画面全体を隠さず、現在の表示位置をその場で保持する。
+    const preservedScroll = options.preserveScroll ? {
+      windowX: window.scrollX,
+      windowY: window.scrollY,
+      listScrollLeft: $('recordList').scrollLeft,
+      originalBodyScrollTop: $('originalBody').scrollTop,
+      originalBodyScrollLeft: $('originalBody').scrollLeft,
+      processedBodyScrollTop: $('processedBody').scrollTop,
+      processedBodyScrollLeft: $('processedBody').scrollLeft,
+    } : null;
     currentRecord = record;
+    $('startScreen').hidden = true;
     $('emptyState').hidden = true;
     $('editor').hidden = false;
     $('recordTitle').textContent = `処理済みメール ID: ${record.processed_id}`;
@@ -761,11 +1052,36 @@
     $('processedSubject').value = record.processed_subject === null || record.processed_subject === undefined
       ? asText(record.subject) : asText(record.processed_subject);
     $('originalBody').value = asText(record.body);
-    $('processedBody').value = asText(record.processed_body);
+    const storedProcessedBody = record.processed_body === null || record.processed_body === undefined
+      ? asText(record.body) : asText(record.processed_body);
+    const autoResult = applyAlwaysRulesToBody(storedProcessedBody, record.auto_applied_rule_ids || []);
+    $('processedBody').value = autoResult.text;
+    autoAppliedBodyRanges = autoResult.ranges;
+    currentAutoAppliedRuleIds = autoResult.appliedRuleIds;
+    lastProcessedBodyValue = autoResult.text;
+    renderBodyHighlight();
+    if (autoResult.count) {
+      setRuleMessage(`常時適用ルールにより、本文を ${autoResult.count} 箇所自動置換しました。黄色のマーカーが置換箇所です。保存時にDBへ反映されます。`);
+    } else if (autoResult.errors.length) {
+      setRuleMessage(`常時適用ルールを一部適用できませんでした: ${autoResult.errors.join(' / ')}`, true);
+    } else {
+      setRuleMessage('');
+    }
     $('reviewStatus').value = asText(record.review_status) || 'ok';
     $('comment').value = asText(record.comment);
-    $('originalBody').scrollTop = 0;
-    $('processedBody').scrollTop = 0;
+    if (preservedScroll) {
+      // textareaのvalue更新で先頭へ戻るブラウザがあるため、描画前に同期的に復元する。
+      $('recordList').scrollLeft = preservedScroll.listScrollLeft;
+      $('originalBody').scrollTop = preservedScroll.originalBodyScrollTop;
+      $('originalBody').scrollLeft = preservedScroll.originalBodyScrollLeft;
+      $('processedBody').scrollTop = preservedScroll.processedBodyScrollTop;
+      $('processedBody').scrollLeft = preservedScroll.processedBodyScrollLeft;
+      window.scrollTo(preservedScroll.windowX, preservedScroll.windowY);
+      syncBodyHighlightLayout();
+    } else {
+      $('originalBody').scrollTop = 0;
+      $('processedBody').scrollTop = 0;
+    }
     setMessage('');
     renderRules();
   }
@@ -777,6 +1093,8 @@
       requirement_genre_id: $('requirementGenreSelect').value,
       processed_subject: $('processedSubject').value,
       processed_body: $('processedBody').value,
+      auto_applied_body_ranges: autoAppliedBodyRanges.map(range => ({ ...range })),
+      auto_applied_rule_ids: currentAutoAppliedRuleIds.slice(),
       review_status: $('reviewStatus').value,
       comment: $('comment').value,
     };
@@ -788,23 +1106,41 @@
     setGenreSelectValue('requirementGenreSelect', draft.requirement_genre_id);
     $('processedSubject').value = draft.processed_subject;
     $('processedBody').value = draft.processed_body;
+    autoAppliedBodyRanges = mergeRanges(draft.auto_applied_body_ranges || [], $('processedBody').value.length);
+    currentAutoAppliedRuleIds = (draft.auto_applied_rule_ids || []).slice();
+    lastProcessedBodyValue = $('processedBody').value;
+    renderBodyHighlight();
     $('reviewStatus').value = draft.review_status;
     $('comment').value = draft.comment;
     updateGenreCodes();
   }
 
-  async function loadPastRecord(processedId) {
+  async function loadPastRecord(processedId, options = {}) {
+    const preserveViewport = options.preserveViewport === true;
     try {
       const draft = capturePendingDraft();
       if (draft) pendingDraft = draft;
-      $('emptyState').hidden = false;
-      $('emptyState').textContent = '過去メールを読み込んでいます...';
-      $('editor').hidden = true;
+
+      // カードクリック時は従来どおり読み込み表示に切り替える。
+      // 矢印キー移動時はエディターを表示したままにし、ページの高さを変えない。
+      if (!preserveViewport) {
+        $('emptyState').hidden = false;
+        $('emptyState').textContent = '過去メールを読み込んでいます...';
+        $('editor').hidden = true;
+      }
+
       const data = await api(`/api/record/${encodeURIComponent(processedId)}`);
-      selectRecord(data.record);
-      setMessage('過去のメールを再編集できます。保存すると既存データが更新されます。');
+      selectRecord(data.record, { preserveScroll: preserveViewport });
+      if (!preserveViewport) {
+        setMessage('過去のメールを再編集できます。保存すると既存データが更新されます。');
+      }
     } catch (error) {
-      showEmpty(`過去メールを読み込めませんでした: ${error.message}`);
+      if (preserveViewport && currentRecord) {
+        // 矢印キー移動に失敗しても、直前のメール画面を表示したままにする。
+        setMessage(`メールを切り替えられませんでした: ${error.message}`, true);
+      } else {
+        showEmpty(`過去メールを読み込めませんでした: ${error.message}`);
+      }
     }
   }
 
@@ -815,11 +1151,14 @@
     setMessage('保存中...');
 
     const currentId = String(currentRecord.processed_id);
+    const savedBodyForDisplay = $('processedBody').value;
+    const savedAutoRangesForDisplay = autoAppliedBodyRanges.map(range => ({ ...range }));
     const payload = {
       source_genre_id: $('sourceGenreSelect').value,
       requirement_genre_id: $('requirementGenreSelect').value,
       processed_subject: $('processedSubject').value,
       processed_body: $('processedBody').value,
+      auto_applied_rule_ids: currentAutoAppliedRuleIds.slice(),
       review_status: $('reviewStatus').value.trim() || 'ok',
       comment: $('comment').value,
     };
@@ -834,6 +1173,11 @@
       await loadCompleted();
       if (wasCompleted) {
         await loadPastRecord(currentId);
+        if ($('processedBody').value === savedBodyForDisplay) {
+          autoAppliedBodyRanges = mergeRanges(savedAutoRangesForDisplay, savedBodyForDisplay.length);
+          lastProcessedBodyValue = savedBodyForDisplay;
+          renderBodyHighlight();
+        }
         setMessage(`処理ID ${currentId} の変更を保存しました。編集中のメールはそのまま保持されています。`);
       } else {
         pendingRecord = null;
@@ -877,6 +1221,15 @@
     $(fieldId).addEventListener('focus', event => { lastTokenTarget = event.currentTarget; });
   }
 
+  $('processedBody').addEventListener('input', event => {
+    adjustMarkersAfterManualEdit(lastProcessedBodyValue, event.currentTarget.value);
+  });
+  $('processedBody').addEventListener('scroll', syncBodyHighlightLayout);
+  if (typeof ResizeObserver !== 'undefined') {
+    const bodyResizeObserver = new ResizeObserver(syncBodyHighlightLayout);
+    bodyResizeObserver.observe($('processedBody'));
+  }
+
   document.addEventListener('keydown', event => {
     if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return;
     const match = /^Digit([1-8])$/.exec(event.code);
@@ -898,6 +1251,32 @@
     return target === 'subject' ? '加工後件名'
       : target === 'both' ? '加工後件名・本文' : '加工後本文';
   }
+
+  async function moveCompletedSelection(direction) {
+    if (navigatingCompleted || saving || !currentRecord || !currentRecord.completed_sequence_no) return;
+    const currentIndex = completedRecords.findIndex(record => String(record.processed_id) === String(currentRecord.processed_id));
+    if (currentIndex < 0) return;
+    const nextIndex = currentIndex + direction;
+    if (nextIndex < 0 || nextIndex >= completedRecords.length) return;
+    navigatingCompleted = true;
+    try {
+      const nextRecord = completedRecords[nextIndex];
+      // エディターを隠さず、スクロール位置を同期的に維持したまま切り替える。
+      await loadPastRecord(nextRecord.processed_id, { preserveViewport: true });
+    } finally {
+      navigatingCompleted = false;
+    }
+  }
+
+  document.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    const target = event.target;
+    if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) return;
+    if (!currentRecord || !currentRecord.completed_sequence_no) return;
+    event.preventDefault();
+    void moveCompletedSelection(event.key === 'ArrowRight' ? 1 : -1);
+  });
 
   async function loadRules() {
     const data = await api('/api/rules');
@@ -926,7 +1305,7 @@
       name.title = rule.name;
       const meta = document.createElement('span');
       meta.className = 'quick-rule-meta';
-      meta.textContent = `${rule.mode === 'regex' ? '正規表現' : 'フレーズ'} / ${targetLabel(rule.target)}`;
+      meta.textContent = `${rule.mode === 'regex' ? '正規表現' : 'フレーズ'} / ${targetLabel(rule.target)}${rule.always_apply ? ' / 常時適用' : ''}`;
       info.append(name, meta);
       const apply = document.createElement('button');
       apply.type = 'button';
@@ -958,7 +1337,7 @@
         name.textContent = rule.name;
         const detail = document.createElement('span');
         detail.className = 'rule-detail';
-        detail.textContent = `${rule.mode === 'regex' ? '正規表現' : 'フレーズ'}：${rule.pattern}\n置換後：${rule.replacement}\n適用先：${targetLabel(rule.target)}`;
+        detail.textContent = `${rule.mode === 'regex' ? '正規表現' : 'フレーズ'}：${rule.pattern}\n置換後：${rule.replacement}\n適用先：${targetLabel(rule.target)}\n常時適用：${rule.always_apply ? 'あり（本文表示時に自動置換）' : 'なし'}`;
         details.append(name, detail);
         const actions = document.createElement('div');
         actions.className = 'rule-card-actions';
@@ -988,6 +1367,7 @@
       pattern: $('rulePattern').value,
       replacement: $('ruleReplacement').value,
       target: $('ruleTarget').value,
+      always_apply: $('ruleAlwaysApply').checked,
     };
     $('addRuleButton').disabled = true;
     setRuleMessage('登録中...');
@@ -996,6 +1376,7 @@
       $('ruleName').value = '';
       $('rulePattern').value = '';
       $('ruleReplacement').value = '';
+      $('ruleAlwaysApply').checked = false;
       await loadRules();
       setRuleMessage('修正ルールを登録しました。次回起動後も利用できます。');
     } catch (error) {
@@ -1023,6 +1404,7 @@
       });
       $('processedSubject').value = result.processed_subject;
       $('processedBody').value = result.processed_body;
+      $('processedBody').dispatchEvent(new Event('input', { bubbles: true }));
       const subjectCount = Number(result.subject_count || 0);
       const bodyCount = Number(result.body_count || 0);
       const total = subjectCount + bodyCount;
@@ -1057,6 +1439,24 @@
     $('genreChangeHint').hidden = false;
   });
   $('saveButton').addEventListener('click', saveCurrent);
+  $('startDrawingButton').addEventListener('click', async () => {
+    const selectedFilter = $('drawMaliciousFilter').value;
+    if (!['0', '1', 'all'].includes(selectedFilter)) {
+      $('startMessage').textContent = '先に抽選対象のメールを選択してください。';
+      $('drawMaliciousFilter').focus();
+      return;
+    }
+    const button = $('startDrawingButton');
+    button.disabled = true;
+    $('startMessage').textContent = '選択した条件でメールを抽選しています...';
+    try {
+      await loadNext();
+    } catch (error) {
+      showStartScreen(`抽選できませんでした: ${error.message}`);
+    } finally {
+      button.disabled = false;
+    }
+  });
   for (const filterId of ['completedReviewStatusFilter', 'completedMaliciousFilter', 'completedRequirementFilter', 'completedSourceFilter']) {
     $(filterId).addEventListener('change', () => {
       loadCompleted().catch(error => setMessage(`一覧を絞り込めませんでした: ${error.message}`, true));
@@ -1075,7 +1475,7 @@
       await loadOptions();
       await loadRules();
       await loadCompleted();
-      await loadNext();
+      showStartScreen();
     } catch (error) {
       showEmpty(`初期データを読み込めませんでした: ${error.message}`);
       $('selectionSummary').textContent = `読み込みエラー: ${error.message}`;
