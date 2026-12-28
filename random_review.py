@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlparse
 APP_DIR = Path(__file__).resolve().parent
 HTML_PATH = APP_DIR / "templates" / "random.html"
 RULES_PATH = APP_DIR / "replacement_rules.json"
-REVIEWED_BY =   # 自分の作業番号を入れる
+REVIEWED_BY = 4  # 自分の作業番号を入れる
 MAX_REQUEST_BYTES = 20 * 1024 * 1024
 
 RECORDS_SQL = """
@@ -167,26 +167,37 @@ def save_replacement_rules(rules: list[dict[str, Any]]) -> None:
 
 def validate_rule(data: dict[str, Any]) -> dict[str, Any]:
     name = data.get("name", "")
+    rule_type = data.get("rule_type", "processed_replace")
     mode = data.get("mode", "phrase")
     pattern = data.get("pattern", "")
     replacement = data.get("replacement", "")
+    expected_processed = data.get("expected_processed", "")
     target = data.get("target", "body")
     always_apply = data.get("always_apply", False)
 
     if not isinstance(name, str) or not name.strip() or len(name) > 100:
         raise ValueError("ルール名は1〜100文字で入力してください。")
+    if rule_type not in {"processed_replace", "source_expected"}:
+        raise ValueError("ルールの種類が正しくありません。")
     if mode not in {"phrase", "regex"}:
         raise ValueError("一致方法はフレーズまたは正規表現を指定してください。")
     if not isinstance(pattern, str) or not pattern or len(pattern) > 2000:
         raise ValueError("検索フレーズ／正規表現は1〜2000文字で入力してください。")
-    if not isinstance(replacement, str) or len(replacement) > 10000:
-        raise ValueError("置換後の文字列は10000文字以内で入力してください。")
     if target not in {"subject", "body", "both"}:
         raise ValueError("適用先は件名・本文・両方から選択してください。")
     if not isinstance(always_apply, bool):
         raise ValueError("常時適用はチェック状態（true/false）で指定してください。")
-    if always_apply and target == "subject":
-        raise ValueError("常時適用は本文を対象とするため、適用先は本文または件名・本文を選択してください。")
+
+    if rule_type == "source_expected":
+        if not isinstance(expected_processed, str) or len(expected_processed) > 10000:
+            raise ValueError("加工後の想定テキストは10000文字以内で入力してください。")
+        replacement = ""
+    else:
+        if not isinstance(replacement, str) or len(replacement) > 10000:
+            raise ValueError("置換後の文字列は10000文字以内で入力してください。")
+        if always_apply and target == "subject":
+            raise ValueError("従来型の常時適用は本文を対象とするため、適用先は本文または件名・本文を選択してください。")
+        expected_processed = ""
 
     if mode == "regex":
         try:
@@ -199,7 +210,8 @@ def validate_rule(data: dict[str, Any]) -> dict[str, Any]:
         if any(re.search(risky, pattern) for risky in risky_patterns):
             raise ValueError("繰り返しの中に繰り返し／選択肢を含む正規表現は登録できません。パターンを簡潔にしてください。")
 
-    return {
+    result = {
+        "rule_type": rule_type,
         "name": name.strip(),
         "mode": mode,
         "pattern": pattern,
@@ -207,6 +219,9 @@ def validate_rule(data: dict[str, Any]) -> dict[str, Any]:
         "target": target,
         "always_apply": always_apply,
     }
+    if rule_type == "source_expected":
+        result["expected_processed"] = expected_processed
+    return result
 
 
 def apply_rule_to_text(rule: dict[str, Any], text: str) -> tuple[str, int]:
@@ -662,6 +677,11 @@ class MailReviewHandler(BaseHTTPRequestHandler):
             self.handle_create_rule(data)
             return
 
+        always_match = re.fullmatch(r"/api/rules/([a-f0-9]{12})/always", path)
+        if always_match:
+            self.handle_set_rule_always(always_match.group(1), data)
+            return
+
         apply_match = re.fullmatch(r"/api/rules/([a-f0-9]{12})/apply", path)
         if apply_match:
             self.handle_apply_rule(apply_match.group(1), data)
@@ -680,6 +700,40 @@ class MailReviewHandler(BaseHTTPRequestHandler):
         except (ValueError, OSError, RuntimeError) as exc:
             self.send_json({"error": str(exc)}, 400)
 
+    def handle_set_rule_always(self, rule_id: str, data: dict[str, Any]) -> None:
+        """登録済み置換ルールの常時適用設定だけを変更します。"""
+        always_apply = data.get("always_apply")
+        if not isinstance(always_apply, bool):
+            self.send_json({"error": "常時適用は true または false で指定してください。"}, 400)
+            return
+
+        try:
+            rules = load_replacement_rules()
+            rule = next((item for item in rules if item.get("id") == rule_id), None)
+            if rule is None:
+                self.send_json({"error": "修正ルールが見つかりません。再読み込みしてください。"}, 404)
+                return
+
+            if (
+                always_apply
+                and rule.get("rule_type", "processed_replace") != "source_expected"
+                and rule.get("target", "body") == "subject"
+            ):
+                self.send_json({
+                    "error": "従来型の加工後置換ルールで、加工後件名のみを対象にする場合は常時適用できません。"
+                }, 400)
+                return
+
+            rule["always_apply"] = always_apply
+            save_replacement_rules(rules)
+            state = "ON" if always_apply else "OFF"
+            self.send_json({
+                "message": f"常時適用を{state}にしました。",
+                "rule": rule,
+            })
+        except (OSError, RuntimeError) as exc:
+            self.send_json({"error": str(exc)}, 500)
+
     def handle_apply_rule(self, rule_id: str, data: dict[str, Any]) -> None:
         subject = data.get("processed_subject", "")
         body = data.get("processed_body", "")
@@ -691,6 +745,10 @@ class MailReviewHandler(BaseHTTPRequestHandler):
             rule = next((item for item in rules if item.get("id") == rule_id), None)
             if rule is None:
                 self.send_json({"error": "修正ルールが見つかりません。再読み込みしてください。"}, 404)
+                return
+
+            if rule.get("rule_type", "processed_replace") == "source_expected":
+                self.send_json({"error": "このルールは加工前との対応を使うため、画面上の「適用」から実行してください。"}, 400)
                 return
 
             subject_count = 0
@@ -891,7 +949,7 @@ def main() -> None:
         description="SQLite内のメールをジャンル均等のランダム順で確認・編集するローカルWebアプリ"
     )
     parser.add_argument("--db", required=True, help="SQLiteデータベースファイルのパス")
-    parser.add_argument("--host", default="127.0.0.1", help="待受アドレス（既定: 127.0.0.1）")
+    parser.add_argument("--host", default="127.0.0.1", choices=["127.0.0.1"], help="待受アドレス（個人情報保護のため127.0.0.1固定）")
     parser.add_argument("--port", type=int, default=5000, help="ポート番号（既定: 5000）")
     args = parser.parse_args()
 

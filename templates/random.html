@@ -118,9 +118,54 @@
     .record-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
     .record-heading h2 { margin: 0; font-size: 19px; }
     .record-heading .sub { color: #647184; font-size: 12px; margin-top: 4px; }
+    .editor-undo-hint { margin-top: 4px; color: #758195; font-size: 10px; }
     .subject-compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 13px; }
     .subject-field { min-width: 0; }
     .subject-input { font-weight: 650; }
+    .subject-highlight-wrap { position: relative; width: 100%; }
+    #originalSubjectHighlight, #processedSubjectHighlight {
+      display: none; position: absolute; z-index: 0; top: 1px; right: 1px; bottom: 1px; left: 1px;
+      overflow: hidden; box-sizing: border-box; padding: 9px 10px;
+      color: #202733; font-family: inherit; font-size: 16px; line-height: normal;
+      white-space: pre; pointer-events: none;
+    }
+    #originalSubjectHighlight, #processedSubjectHighlight { font-weight: 650; }
+    .subject-highlight-wrap.diff-active #originalSubjectHighlight,
+    .subject-highlight-wrap.diff-active #processedSubjectHighlight { display: block; }
+    .original-subject-highlight-wrap.diff-active #originalSubject,
+    .subject-highlight-wrap.diff-active #processedSubject {
+      position: relative; z-index: 1; background: transparent !important; color: transparent;
+      -webkit-text-fill-color: transparent; caret-color: #202733;
+    }
+    .original-subject-highlight-wrap.restore-click-active #originalSubject,
+    .original-textarea-highlight-wrap.restore-click-active #originalBody { cursor: pointer; }
+    .subject-highlight-wrap.diff-active #originalSubject::selection,
+    .subject-highlight-wrap.diff-active #processedSubject::selection {
+      color: transparent; -webkit-text-fill-color: transparent; background: rgba(56, 119, 190, .25);
+    }
+    .draw-display-options { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; min-width: 0; }
+    .draw-diff-toggle {
+      display: flex; align-items: center; gap: 7px; min-height: 37px; margin: 0;
+      padding: 7px 9px; border: 1px solid #d6e3d9; border-radius: 7px;
+      background: #f5faf6; color: #245b39; font-size: 11px; font-weight: 750; cursor: pointer;
+    }
+    .draw-diff-toggle input { width: 15px; height: 15px; flex: 0 0 auto; margin: 0; accent-color: #21864f; }
+    .draw-original-toggle { border-color: #f0cccc; background: #fff7f7; color: #8f2929; }
+    .draw-original-toggle input { accent-color: #c43a3a; }
+    .draw-scroll-toggle { border-color: #cbdcf0; background: #f5f9ff; color: #28527d; }
+    .draw-scroll-toggle input { accent-color: #3479bb; }
+    .draw-restore-toggle { border-color: #e7d3b4; background: #fffaf1; color: #80521a; }
+    .draw-restore-toggle input { accent-color: #b7791f; }
+    .draw-diff-toggle input:disabled { cursor: not-allowed; }
+    .draw-diff-toggle:has(input:disabled) { opacity: .55; cursor: not-allowed; }
+    .diff-changed-marker {
+      color: #126b3b; background: #d5f5df; border-radius: 2px;
+      box-decoration-break: clone; -webkit-box-decoration-break: clone;
+    }
+    .diff-original-marker {
+      color: #922b2b; background: #ffe0e0; border-bottom: 1px solid #d46b6b; border-radius: 2px;
+      box-decoration-break: clone; -webkit-box-decoration-break: clone;
+    }
     label { display: block; margin-bottom: 6px; color: #344052; font-size: 13px; font-weight: 750; }
     .readonly { background: #f3f6fa !important; color: #445064 !important; }
 
@@ -155,14 +200,24 @@
     .mode-tag.edit-tag { color: #155795; background: #dcecff; }
     textarea { resize: vertical; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
     #originalBody, #processedBody { height: 64vh; min-height: 460px; max-height: 850px; font-size: 13px; }
+    #originalBody, #processedBody { scroll-behavior: auto !important; }
     #originalBody { background: #f5f7fa !important; }
     .textarea-highlight-wrap { position: relative; width: 100%; }
-    #processedBodyHighlight {
+    #originalBodyHighlight, #processedBodyHighlight {
       position: absolute; z-index: 0; top: 2px; left: 2px;
       overflow: hidden; box-sizing: border-box; padding: 9px 10px;
       color: #202733; font-family: inherit; font-size: 13px; line-height: 1.7;
       white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal;
       pointer-events: none; tab-size: 4;
+    }
+    #originalBodyHighlight { display: none; }
+    .original-textarea-highlight-wrap.diff-active #originalBodyHighlight { display: block; }
+    .original-textarea-highlight-wrap.diff-active #originalBody {
+      position: relative; z-index: 1; background: transparent !important; color: transparent !important;
+      -webkit-text-fill-color: transparent; caret-color: transparent;
+    }
+    .original-textarea-highlight-wrap.diff-active #originalBody::selection {
+      color: transparent; -webkit-text-fill-color: transparent; background: rgba(56, 119, 190, .18);
     }
     .auto-replaced-marker {
       background: #ffec99; border-bottom: 1px solid #c18a00;
@@ -189,7 +244,7 @@
     .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 17px; }
     .actions button { min-height: 40px; }
     #saveButton, #returnCurrentButton { grid-column: 1 / -1; min-height: 42px; }\n    #saveButton { min-height: 46px; font-size: 15px; }
-    #message { grid-column: 1 / -1; min-height: 18px; font-size: 12px; color: #23633c; overflow-wrap: anywhere; }
+    #message { grid-column: 1 / -1; min-height: 18px; font-size: 12px; color: #23633c; overflow-wrap: anywhere; white-space: pre-line; }
     #message.error { color: #b42318; }
 
     .token-help {
@@ -212,6 +267,33 @@
       border-radius: 4px; background: #eef2f7; color: #45556b; font-size: 10px;
     }
     .token-button:hover { border-color: #6e9ac7; background: #edf5ff; }
+    .custom-shortcut-manager {
+      margin-top: 11px; padding: 10px; border: 1px solid #cbd9e8;
+      border-radius: 8px; background: #fff;
+    }
+    .custom-shortcut-title { display: block; margin-bottom: 7px; color: #2d4d70; font-size: 11px; font-weight: 800; }
+    .custom-shortcut-form {
+      display: grid; grid-template-columns: minmax(120px, .75fr) auto minmax(180px, 1fr) auto; gap: 6px;
+    }
+    .custom-shortcut-form input[readonly] { background: #f3f6fa; color: #526176; cursor: default; }
+    #captureCustomShortcutButton.is-recording { border-color: #b7791f; color: #744210; background: #fff7df; }
+    .custom-shortcut-form input {
+      width: 100%; min-width: 0; padding: 7px 8px; border: 1px solid #c7d3e1;
+      border-radius: 6px; background: #fff; color: #25364b; font: inherit; font-size: 11px;
+    }
+    .custom-shortcut-form button { padding: 6px 10px; border-color: #4e719a; color: #244e79; background: #edf5ff; font-size: 11px; font-weight: 750; }
+    .custom-shortcut-help { display: block; margin-top: 6px; color: #65758a; font-size: 10px; line-height: 1.5; }
+    .custom-shortcut-message { min-height: 14px; margin-top: 5px; color: #23633c; font-size: 10px; }
+    .custom-shortcut-message.error { color: #b42318; }
+    .custom-shortcut-list { display: grid; gap: 5px; margin-top: 7px; }
+    .custom-shortcut-row {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 6px 8px; border: 1px solid #e0e7ef; border-radius: 6px; background: #f8fafc;
+    }
+    .custom-shortcut-row code { color: #24527e; font-size: 10px; }
+    .custom-shortcut-row .custom-shortcut-token { min-width: 0; overflow-wrap: anywhere; color: #3f4e61; font-size: 10px; }
+    .custom-shortcut-delete { flex: 0 0 auto; padding: 4px 7px; border-color: #e3caca; color: #922b2b; background: #fff7f7; font-size: 10px; }
+    .custom-shortcut-empty { color: #78869a; font-size: 10px; }
 
     .replacement-panel {
       margin-top: 14px; padding: 13px; border: 1px solid #d4e3d9;
@@ -242,10 +324,16 @@
     .rule-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 9px; border: 1px solid #d8e5db; border-radius: 8px; background: #fff; }
     .rule-name { display: block; color: #264b34; font-size: 12px; font-weight: 800; overflow-wrap: anywhere; }
     .rule-detail { display: block; margin-top: 3px; color: #647468; font-size: 10px; overflow-wrap: anywhere; white-space: pre-wrap; }
-    .rule-card-actions { display: flex; gap: 5px; }
+    .rule-card-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
     .rule-card-actions button { padding: 6px 8px; font-size: 10px; white-space: nowrap; }
     .rule-apply { color: #fff; background: #286b45; border-color: #286b45; font-weight: 750; }
     .rule-delete { color: #9b2727; border-color: #e4c5c5; }
+    .rule-always-toggle { border: 1px solid #c8d6cc; border-radius: 6px; font-weight: 800; }
+    .rule-always-toggle.is-on { border-color: #43845a; color: #185b31; background: #e8f5eb; }
+    .rule-always-toggle.is-on:hover:not(:disabled) { background: #d9efdf; }
+    .rule-always-toggle.is-off { border-color: #d2c49b; color: #725719; background: #fff9e8; }
+    .rule-always-toggle.is-off:hover:not(:disabled) { background: #fff0c7; }
+    .rule-always-toggle:disabled { opacity: .55; cursor: not-allowed; }
 
     /* 画面下部に固定する置換ルールのクイック適用バー。元の一覧・登録欄はページ内に残す。 */
     .quick-rule-dock {
@@ -272,12 +360,12 @@
     .quick-rule-show:hover { background: #1f5637; }
     body.quick-dock-hidden { padding-bottom: 24px; }
     .quick-rule-list { display: flex; gap: 7px; overflow-x: auto; overflow-y: hidden; padding: 1px 1px 5px; }
-    .quick-rule-item { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; min-width: 0; max-width: 330px;
+    .quick-rule-item { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; min-width: 0; max-width: 340px;
       padding: 6px 7px 6px 10px; border: 1px solid #cbdccf; border-radius: 8px; background: #fff; }
-    .quick-rule-info { min-width: 0; }
-    .quick-rule-name { display: block; max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #264b34; font-size: 11px; font-weight: 800; }
-    .quick-rule-meta { display: block; margin-top: 2px; color: #68796d; font-size: 9px; white-space: nowrap; }
-    .quick-rule-apply { flex: 0 0 auto; padding: 6px 10px; border-color: #286b45; background: #286b45; color: #fff; font-size: 10px; font-weight: 800; }
+    .quick-rule-info { min-width: 0; flex: 1 1 auto; }
+    .quick-rule-name { display: block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #264b34; font-size: 11px; font-weight: 800; }
+    .quick-rule-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
+    .quick-rule-apply { flex: 0 0 auto; padding: 6px 9px; border-color: #286b45; background: #286b45; color: #fff; font-size: 10px; font-weight: 800; }
     .quick-rule-apply:hover:not(:disabled) { background: #1f5637; }
     .quick-rule-empty { padding: 5px 2px; color: #6b7b70; font-size: 11px; }
     .quick-rule-status { margin-top: 4px; min-height: 13px; color: #23633c; font-size: 10px; overflow-wrap: anywhere; }
@@ -308,10 +396,13 @@
       .quick-rule-head-actions span { max-width: 48%; text-align: right; }
       .quick-rule-hide { padding: 5px 7px; }
       .quick-rule-show { right: 10px; bottom: 8px; }
+      .custom-shortcut-form { grid-template-columns: 1fr; }
+      .custom-shortcut-form button { min-height: 34px; }
       .page { padding: 10px; }
       header { padding: 14px; }
       .list-toolbar { align-items: stretch; flex-direction: column; }
       .filter-toolbar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .draw-setting-row { grid-template-columns: minmax(0, 1fr) !important; }
       #recordList { grid-auto-columns: minmax(220px, 82vw); }
       .compare-panel, .review-panel { padding: 13px; }
       .meta-grid, .compare-grid, .subject-compare-grid { grid-template-columns: 1fr; }
@@ -368,7 +459,7 @@
       <div class="completed-empty">登録済みメールはここに表示されます。クリックすると再編集できます。</div>
     </div>
     <div class="keyboard-hint">編集済みメールを表示中は、入力欄以外で ← ／ → キーを押すと、現在の絞り込み結果の前後のメールへ移動できます。</div>
-    <div class="filter-toolbar" style="grid-template-columns:minmax(220px,360px); margin-top:12px;">
+    <div class="filter-toolbar draw-setting-row" style="grid-template-columns:minmax(220px,360px) minmax(220px,1fr); margin-top:12px;">
       <div class="filter-field">
         <label for="drawMaliciousFilter">抽選対象のメール</label>
         <select id="drawMaliciousFilter">
@@ -377,6 +468,28 @@
           <option value="1">悪性（迷惑）メールから抽選</option>
           <option value="all">正常・悪性の両方から抽選</option>
         </select>
+      </div>
+      <div class="draw-display-options" aria-label="加工画面の表示設定">
+        <label class="draw-diff-toggle" for="showInlineDiff">
+          <input id="showInlineDiff" type="checkbox">
+          <span>加工後の差分を緑色で表示</span>
+        </label>
+        <label class="draw-diff-toggle draw-original-toggle" for="showOriginalDiff">
+          <input id="showOriginalDiff" type="checkbox" disabled>
+          <span>加工前にも赤色マーカーを表示</span>
+        </label>
+        <label class="draw-diff-toggle draw-restore-toggle" for="restoreOriginalOnClick">
+          <input id="restoreOriginalOnClick" type="checkbox" disabled>
+          <span title="赤色マーカーのある加工前件名・本文をクリックすると、対応する加工後の箇所だけを元に戻します。">赤い差分をクリックして加工前に戻す</span>
+        </label>
+        <label class="draw-diff-toggle draw-scroll-toggle" for="syncBodyScroll">
+          <input id="syncBodyScroll" type="checkbox">
+          <span>本文のスクロールを同期</span>
+        </label>
+        <label class="draw-diff-toggle draw-syntax-toggle" for="checkTagSyntaxOnSave" title="ONにすると、OK（保存）を押したとき加工後件名・本文の匿名化タグ表記を確認します。">
+          <input id="checkTagSyntaxOnSave" type="checkbox">
+          <span>OK時に匿名化タグの構文チェック</span>
+        </label>
       </div>
     </div>
     <div class="muted" style="margin-top:4px;">最初はここで選択した種類から抽選します。開始後に変更した場合は、現在のメールをOKで保存した後の次回抽選から反映されます。</div>
@@ -405,6 +518,7 @@
           <div>
             <h2 id="recordTitle">処理済みメール</h2>
             <div class="sub" id="recordSubtitle">元メールと加工後メールを左右に並べて比較します。</div>
+            <div class="editor-undo-hint">加工後件名・本文の編集は Ctrl+Z で元に戻し、Ctrl+Y でやり直せます。</div>
           </div>
         </div>
 
@@ -414,14 +528,20 @@
               <label for="originalSubject">元メール件名</label>
               <span class="mode-tag readonly-tag">閲覧のみ</span>
             </div>
-            <input id="originalSubject" class="readonly subject-input" type="text" readonly>
+            <div class="subject-highlight-wrap original-subject-highlight-wrap">
+              <div id="originalSubjectHighlight" aria-hidden="true"></div>
+              <input id="originalSubject" class="readonly subject-input" type="text" readonly>
+            </div>
           </div>
           <div class="subject-field">
             <div class="body-label">
               <label for="processedSubject">加工後メール件名</label>
               <span class="mode-tag edit-tag">編集できます</span>
             </div>
-            <input id="processedSubject" class="subject-input" type="text" placeholder="加工後の件名を入力">
+            <div class="subject-highlight-wrap">
+              <div id="processedSubjectHighlight" aria-hidden="true"></div>
+              <input id="processedSubject" class="subject-input" type="text" placeholder="加工後の件名を入力">
+            </div>
           </div>
         </div>
 
@@ -449,7 +569,10 @@
               <label for="originalBody">元メール本文</label>
               <span class="mode-tag readonly-tag">閲覧のみ</span>
             </div>
-            <textarea id="originalBody" class="readonly" readonly spellcheck="false"></textarea>
+            <div class="textarea-highlight-wrap original-textarea-highlight-wrap">
+              <div id="originalBodyHighlight" aria-hidden="true"></div>
+              <textarea id="originalBody" class="readonly" readonly spellcheck="false"></textarea>
+            </div>
           </div>
           <div class="body-field">
             <div class="body-label">
@@ -460,13 +583,13 @@
               <div id="processedBodyHighlight" aria-hidden="true"></div>
               <textarea id="processedBody" spellcheck="false"></textarea>
             </div>
-            <div class="auto-marker-legend"><span class="auto-marker-swatch"></span>黄色のマーカー：常時適用ルールで自動置換された箇所</div>
+            <div id="bodyHighlightLegend" class="auto-marker-legend" hidden></div>
           </div>
         </div>
 
         <details class="token-help">
           <summary>定型タグの入力（加工後件名・加工後本文で使用できます）</summary>
-          <p class="token-help-note">加工後件名または加工後本文にカーソルを置き、Ctrl + Shift + 1〜8 を押すとタグを挿入します。ボタンをクリックしても挿入できます。</p>
+          <p class="token-help-note">加工後件名または加工後本文にカーソルを置き、Ctrl + Shift + 1〜8 で既定タグを挿入します。下の欄から独自のキーとタグも追加できます。ボタンをクリックしても挿入できます。</p>
           <div class="token-list">
             <button class="token-button" type="button" data-token-index="0"><code>&lt;__COMPANY__&gt;</code><kbd>Ctrl + Shift + 1</kbd></button>
             <button class="token-button" type="button" data-token-index="1"><code>&lt;__PRODUCT__&gt;</code><kbd>Ctrl + Shift + 2</kbd></button>
@@ -477,14 +600,33 @@
             <button class="token-button" type="button" data-token-index="6"><code>&lt;__PRODUCT_WITH_AVOIDANCE__&gt;</code><kbd>Ctrl + Shift + 7</kbd></button>
             <button class="token-button" type="button" data-token-index="7"><code>&lt;__LOCATION__&gt;</code><kbd>Ctrl + Shift + 8</kbd></button>
           </div>
+          <div class="custom-shortcut-manager" aria-label="追加ショートカットキーの管理">
+            <span class="custom-shortcut-title">ショートカットキーを追加</span>
+            <div class="custom-shortcut-form">
+              <input id="customShortcutCombo" type="text" maxlength="32" autocomplete="off" spellcheck="false" placeholder="キー未設定" aria-label="記録したショートカットキー" readonly>
+              <button id="captureCustomShortcutButton" type="button">キーを記録</button>
+              <input id="customShortcutToken" type="text" maxlength="160" autocomplete="off" spellcheck="false" placeholder="&lt;__ORGANIZATION__&gt;" aria-label="挿入するタグ">
+              <button id="addCustomShortcutButton" type="button">追加</button>
+            </div>
+            <small class="custom-shortcut-help">「キーを記録」を押してから、登録したいキーの組み合わせ（例：Ctrl + Shift + 9）を実際に押してください。Escで記録をキャンセルできます。既定のCtrl+Shift+1〜8やブラウザ標準キーは登録できません。追加設定はこのブラウザに保存されます。</small>
+            <div id="customShortcutMessage" class="custom-shortcut-message" role="status" aria-live="polite"></div>
+            <div id="customShortcutList" class="custom-shortcut-list"><div class="custom-shortcut-empty">追加ショートカットはまだありません。</div></div>
+          </div>
         </details>
 
         <section class="replacement-panel" aria-label="よくある修正ルール">
           <div class="replacement-heading">
             <h3>よくある修正ルール</h3>
           </div>
-          <p class="replacement-note">フレーズまたは正規表現と置換後の文字列を登録します。「適用」で編集中のメールに反映します。「常時適用」を有効にすると、本文を表示したときにブラウザ側で自動置換し、置換箇所を黄色で示します。自動置換した本文は「保存」時にDBへ反映され、黄色のマーカー自体は保存されません。</p>
+          <p id="ruleFormNote" class="replacement-note">従来どおり、加工後テキスト内で一致した部分を置換するルールです。「適用」で現在のメールに反映します。「常時適用」ではメール表示時に加工後本文へ自動適用します。</p>
           <div class="rule-form-grid">
+            <div class="rule-form-field full">
+              <label for="ruleType">ルールの種類</label>
+              <select id="ruleType">
+                <option value="processed_replace">加工後テキストを直接置換（従来のルール）</option>
+                <option value="source_expected">加工前を基準に加工後を整える</option>
+              </select>
+            </div>
             <div class="rule-form-field">
               <label for="ruleName">ルール名</label>
               <input id="ruleName" type="text" maxlength="100" placeholder="例：不要な敬称を削除">
@@ -497,11 +639,11 @@
               </select>
             </div>
             <div class="rule-form-field full">
-              <label for="rulePattern">検索フレーズ／正規表現</label>
-              <input id="rulePattern" type="text" placeholder="置換対象となる文字列や正規表現">
+              <label id="rulePatternLabel" for="rulePattern">検索フレーズ／正規表現</label>
+              <input id="rulePattern" type="text" placeholder="加工後テキスト内で検索する文字列や正規表現">
             </div>
             <div class="rule-form-field full">
-              <label for="ruleReplacement">置換後の文字列</label>
+              <label id="ruleReplacementLabel" for="ruleReplacement">置換後の文字列</label>
               <textarea id="ruleReplacement" placeholder="一致部分を何に置き換えるか"></textarea>
             </div>
             <div class="rule-form-field full">
@@ -515,9 +657,9 @@
             <div class="rule-form-field full rule-always-field">
               <label class="rule-always-label">
                 <input id="ruleAlwaysApply" type="checkbox">
-                常時適用（本文を表示したときに自動置換）
+                <span id="ruleAlwaysLabel">常時適用（本文を表示したときに自動置換）</span>
               </label>
-              <small>常時適用は「加工後本文」または「加工後件名・本文の両方」を選んだルールで利用できます。自動置換した文字列は保存時にDBへ反映され、マーカー表示自体は保存されません。</small>
+              <small id="ruleAlwaysNote">従来型ルールの常時適用は、加工後本文を対象にします。クリック適用・常時適用の結果は、差分表示がONのとき黄色で示します。結果は保存時にDBへ反映されます。</small>
             </div>
           </div>
           <div class="rule-form-actions">
@@ -556,7 +698,7 @@
   <div class="quick-rule-head">
     <strong>置換ルール（クイック適用）</strong>
     <div class="quick-rule-head-actions">
-      <span>画面下部からワンクリックで適用できます。DBへの保存は「OK（保存して次へ）」を押してください。</span>
+      <span>ルール名の横の「適用」で現在のメールに反映します。常時適用のON／OFFはページ内のルール一覧から切り替えます。DBへの保存は「OK（保存して次へ）」を押してください。</span>
       <button id="hideQuickRuleDock" class="quick-rule-hide" type="button"
               aria-controls="quickRuleDock" aria-expanded="true" title="クイック適用バーを隠す">非表示</button>
     </div>
@@ -574,15 +716,163 @@
   let pendingDraft = null;
   let replacementRules = [];
   let completedRecords = [];
+  // 差分表示ON時、クリック適用・常時適用を問わずルール適用箇所を黄色で表示します。
+  let autoAppliedSubjectRanges = [];
   let autoAppliedBodyRanges = [];
   let currentAutoAppliedRuleIds = [];
+  let lastProcessedSubjectValue = '';
   let lastProcessedBodyValue = '';
+  let customTokenShortcuts = [];
+  let isCapturingCustomShortcut = false;
+  const CUSTOM_TOKEN_SHORTCUTS_KEY = 'mailReview.customTokenShortcuts';
   let navigatingCompleted = false;
+  // 編集欄の入力・クリック復元・ルール適用を Ctrl+Z / Ctrl+Y で戻せるようにします。
+  const EDITOR_HISTORY_LIMIT = 180;
+  let editorUndoStack = [];
+  let editorRedoStack = [];
+  let editorHistoryBaseline = null;
+  let editorBeforeInputSnapshot = null;
+  let editorHistoryApplying = false;
+  let editorComposing = false;
+  let editorCompositionSnapshot = null;
   let saving = false;
   const QUICK_DOCK_VISIBILITY_KEY = 'mailReview.quickRuleDockVisible';
 
   const $ = (id) => document.getElementById(id);
   const asText = (value) => value === null || value === undefined ? '' : String(value);
+
+  function captureEditorSnapshot() {
+    const active = document.activeElement;
+    const focusId = ['processedSubject', 'processedBody', 'originalSubject', 'originalBody'].includes(active?.id)
+      ? active.id : null;
+    let selectionStart = null;
+    let selectionEnd = null;
+    let selectionDirection = 'none';
+    if (focusId && Number.isInteger(active.selectionStart)) {
+      selectionStart = active.selectionStart;
+      selectionEnd = active.selectionEnd;
+      selectionDirection = active.selectionDirection || 'none';
+    }
+    return {
+      processedSubject: $('processedSubject').value,
+      processedBody: $('processedBody').value,
+      focusId, selectionStart, selectionEnd, selectionDirection,
+      autoAppliedSubjectRanges: autoAppliedSubjectRanges.map(range => ({ ...range })),
+      autoAppliedBodyRanges: autoAppliedBodyRanges.map(range => ({ ...range })),
+    };
+  }
+
+  function editorSnapshotsDiffer(a, b) {
+    return Boolean(a && b && (
+      a.processedSubject !== b.processedSubject || a.processedBody !== b.processedBody
+    ));
+  }
+
+  function pushEditorHistory(stack, snapshot) {
+    if (!snapshot) return;
+    stack.push({ ...snapshot });
+    if (stack.length > EDITOR_HISTORY_LIMIT) stack.splice(0, stack.length - EDITOR_HISTORY_LIMIT);
+  }
+
+  function resetEditorHistory() {
+    editorUndoStack = [];
+    editorRedoStack = [];
+    editorBeforeInputSnapshot = null;
+    editorCompositionSnapshot = null;
+    editorComposing = false;
+    editorHistoryBaseline = captureEditorSnapshot();
+  }
+
+  function applyEditorSnapshot(snapshot) {
+    if (!snapshot) return;
+    editorHistoryApplying = true;
+    $('processedSubject').value = snapshot.processedSubject;
+    $('processedBody').value = snapshot.processedBody;
+    $('processedSubject').dispatchEvent(new Event('input', { bubbles: true }));
+    $('processedBody').dispatchEvent(new Event('input', { bubbles: true }));
+    editorHistoryApplying = false;
+    autoAppliedSubjectRanges = mergeRanges(snapshot.autoAppliedSubjectRanges || [], $('processedSubject').value.length);
+    autoAppliedBodyRanges = mergeRanges(snapshot.autoAppliedBodyRanges || [], $('processedBody').value.length);
+    lastProcessedSubjectValue = $('processedSubject').value;
+    lastProcessedBodyValue = $('processedBody').value;
+    renderSubjectHighlight();
+    renderBodyHighlight();
+
+    if (snapshot.focusId) {
+      const focusTarget = $(snapshot.focusId);
+      focusTarget?.focus({ preventScroll: true });
+      if (focusTarget && snapshot.selectionStart !== null && typeof focusTarget.setSelectionRange === 'function') {
+        try { focusTarget.setSelectionRange(snapshot.selectionStart, snapshot.selectionEnd, snapshot.selectionDirection); }
+        catch (_) { /* 入力要素の選択復元に対応しないブラウザは無視します。 */ }
+      }
+    }
+    editorHistoryBaseline = captureEditorSnapshot();
+    editorBeforeInputSnapshot = null;
+  }
+
+  function commitProgrammaticEditorChange(update, selection = null) {
+    const before = captureEditorSnapshot();
+    editorHistoryApplying = true;
+    if (Object.hasOwn(update, 'processedSubject') && $('processedSubject').value !== update.processedSubject) {
+      $('processedSubject').value = update.processedSubject;
+      if (selection?.fieldId === 'processedSubject') {
+        $('processedSubject').setSelectionRange(selection.start, selection.end ?? selection.start);
+      }
+      $('processedSubject').dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    if (Object.hasOwn(update, 'processedBody') && $('processedBody').value !== update.processedBody) {
+      $('processedBody').value = update.processedBody;
+      if (selection?.fieldId === 'processedBody') {
+        $('processedBody').setSelectionRange(selection.start, selection.end ?? selection.start);
+      }
+      $('processedBody').dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    editorHistoryApplying = false;
+    const after = captureEditorSnapshot();
+    if (editorSnapshotsDiffer(before, after)) {
+      pushEditorHistory(editorUndoStack, before);
+      editorRedoStack = [];
+    }
+    editorHistoryBaseline = after;
+    editorBeforeInputSnapshot = null;
+    return editorSnapshotsDiffer(before, after);
+  }
+
+  function handleEditorBeforeInput(event) {
+    if (editorHistoryApplying) return;
+    if (editorComposing || event.isComposing) {
+      if (!editorCompositionSnapshot) editorCompositionSnapshot = captureEditorSnapshot();
+      return;
+    }
+    editorBeforeInputSnapshot = captureEditorSnapshot();
+  }
+
+  function handleEditorInputHistory() {
+    const current = captureEditorSnapshot();
+    if (editorHistoryApplying) {
+      editorHistoryBaseline = current;
+      return;
+    }
+    if (editorComposing) return;
+    const previous = editorBeforeInputSnapshot || editorHistoryBaseline;
+    if (editorSnapshotsDiffer(previous, current)) {
+      pushEditorHistory(editorUndoStack, previous);
+      editorRedoStack = [];
+    }
+    editorHistoryBaseline = current;
+    editorBeforeInputSnapshot = null;
+  }
+
+  function performEditorUndo(redo = false) {
+    const sourceStack = redo ? editorRedoStack : editorUndoStack;
+    const targetStack = redo ? editorUndoStack : editorRedoStack;
+    if (!sourceStack.length) return false;
+    const current = captureEditorSnapshot();
+    const target = sourceStack.pop();
+    pushEditorHistory(targetStack, current);
+    applyEditorSnapshot(target);
+    return true;
+  }
 
   function setQuickRuleDockVisible(visible, persist = true) {
     $('quickRuleDock').hidden = !visible;
@@ -737,25 +1027,188 @@
     };
   }
 
-  function applyAlwaysRulesToBody(sourceText, previouslyAppliedRuleIds = []) {
-    let text = String(sourceText ?? '');
-    let ranges = [];
+  function findRuleMatches(sourceText, rule) {
+    const text = String(sourceText ?? '');
+    const matches = [];
+    if (rule.mode === 'phrase') {
+      const phrase = String(rule.pattern ?? '');
+      if (!phrase) return matches;
+      let cursor = 0;
+      while (cursor <= text.length - phrase.length) {
+        const start = text.indexOf(phrase, cursor);
+        if (start < 0) break;
+        matches.push({ start, end: start + phrase.length, match: [phrase] });
+        cursor = start + phrase.length;
+      }
+      return matches;
+    }
+    if (rule.mode !== 'regex') return matches;
+    const regex = buildClientRegex(rule);
+    let match;
+    while ((match = regex.exec(text)) !== null) {
+      if (match[0].length > 0) matches.push({ start: match.index, end: match.index + match[0].length, match });
+      else regex.lastIndex += 1;
+    }
+    return matches;
+  }
+
+  function mapOriginalBoundaryToProcessed(model, offset, side) {
+    const position = Math.max(0, Math.min(model.originalLength, Number(offset) || 0));
+    const segments = model.segments || [];
+    const insertions = segments.filter(segment =>
+      !segment.equal && segment.originalStart === position && segment.originalEnd === position
+    );
+    if (insertions.length) {
+      return side === 'start'
+        ? Math.min(...insertions.map(segment => segment.processedStart))
+        : Math.max(...insertions.map(segment => segment.processedEnd));
+    }
+
+    // 境界では、範囲の内側に含める側のセグメントを優先します。
+    const touching = segments.filter(segment =>
+      segment.originalStart <= position && segment.originalEnd >= position
+    );
+    const before = touching.filter(segment => segment.originalEnd === position && segment.originalStart < position);
+    const after = touching.filter(segment => segment.originalStart === position && segment.originalEnd > position);
+    if (side === 'start' && after.length) return after[0].processedStart;
+    if (side === 'end' && before.length) return before[before.length - 1].processedEnd;
+
+    const interior = touching.find(segment => position > segment.originalStart && position < segment.originalEnd);
+    const segment = interior || (side === 'start' ? after[0] : before[before.length - 1]) || touching[0];
+    if (segment) {
+      const originalSpan = segment.originalEnd - segment.originalStart;
+      const processedSpan = segment.processedEnd - segment.processedStart;
+      if (position <= segment.originalStart) return segment.processedStart;
+      if (position >= segment.originalEnd) return segment.processedEnd;
+      if (segment.equal && originalSpan === processedSpan) {
+        return segment.processedStart + (position - segment.originalStart);
+      }
+      const ratio = originalSpan > 0 ? (position - segment.originalStart) / originalSpan : 0;
+      const scaled = ratio * processedSpan;
+      return segment.processedStart + (side === 'end' ? Math.ceil(scaled) : Math.floor(scaled));
+    }
+
+    return Math.max(0, Math.min(model.processedLength, position));
+  }
+
+  // プログラムによる置換前後で、既存の黄色マーカー位置を移動し、新たな変更箇所も追加します。
+  function mapRuleMarkersAcrossTextChange(oldRanges, previousText, nextText) {
+    const before = String(previousText ?? '');
+    const after = String(nextText ?? '');
+    if (before === after) return mergeRanges(oldRanges || [], after.length);
+    const model = calculateDiffModel(before, after);
+    const moved = (oldRanges || []).map(range => ({
+      start: mapOriginalBoundaryToProcessed(model, range.start, 'start'),
+      end: mapOriginalBoundaryToProcessed(model, range.end, 'end'),
+    })).filter(range => range.end > range.start);
+    return mergeRanges([...moved, ...model.processedRanges], after.length);
+  }
+
+  // 加工前の一致範囲を差分モデルで加工後の対応範囲へ写し、想定文字列へ整えます。
+  function applySourceExpectedRule(originalText, processedText, rule, oldRanges = []) {
+    const original = String(originalText ?? '');
+    let processed = String(processedText ?? '');
+    const matches = findRuleMatches(original, rule);
+    if (!matches.length) return { text: processed, count: 0, ranges: mergeRanges(oldRanges || [], processed.length) };
+
+    const model = calculateDiffModel(original, processed);
+    const mapped = matches.map(match => ({
+      originalStart: match.start,
+      originalEnd: match.end,
+      processedStart: mapOriginalBoundaryToProcessed(model, match.start, 'start'),
+      processedEnd: mapOriginalBoundaryToProcessed(model, match.end, 'end'),
+    })).map(range => ({
+      ...range,
+      processedStart: Math.max(0, Math.min(processed.length, range.processedStart)),
+      processedEnd: Math.max(0, Math.min(processed.length, range.processedEnd)),
+    })).filter(range => range.processedEnd >= range.processedStart)
+      .sort((a, b) => a.processedStart - b.processedStart || a.processedEnd - b.processedEnd);
+
+    // 差分の曖昧さで対応範囲が重なった場合は、最初の範囲を優先し二重置換を防ぎます。
+    const nonOverlapping = [];
+    for (const range of mapped) {
+      const previous = nonOverlapping[nonOverlapping.length - 1];
+      if (previous && range.processedStart < previous.processedEnd) continue;
+      nonOverlapping.push(range);
+    }
+
+    const expected = String(rule.expected_processed ?? rule.replacement ?? '');
+    const changed = nonOverlapping.filter(range =>
+      processed.slice(range.processedStart, range.processedEnd) !== expected
+    );
+    if (!changed.length) return { text: processed, count: 0, ranges: mergeRanges(oldRanges || [], processed.length) };
+
+    // 右側から置換し、左側の文字数変化が未処理範囲の位置に影響しないようにします。
+    let markedRanges = (oldRanges || []).map(range => ({ ...range }));
+    for (const range of changed.slice().sort((a, b) => b.processedStart - a.processedStart)) {
+      const oldLength = range.processedEnd - range.processedStart;
+      processed = processed.slice(0, range.processedStart) + expected + processed.slice(range.processedEnd);
+      const delta = expected.length - oldLength;
+      const movedRanges = [];
+      for (const item of markedRanges) {
+        if (item.end <= range.processedStart) {
+          movedRanges.push({ ...item });
+        } else if (item.start >= range.processedEnd) {
+          movedRanges.push({ start: item.start + delta, end: item.end + delta });
+        } else {
+          if (item.start < range.processedStart) movedRanges.push({ start: item.start, end: range.processedStart });
+          if (item.end > range.processedEnd && expected.length) {
+            movedRanges.push({ start: range.processedStart + expected.length, end: item.end + delta });
+          }
+        }
+      }
+      markedRanges = movedRanges;
+      if (expected.length) markedRanges.push({ start: range.processedStart, end: range.processedStart + expected.length });
+    }
+    return { text: processed, count: changed.length, ranges: mergeRanges(markedRanges, processed.length) };
+  }
+
+  function applyAlwaysRulesToRecord(originalSubject, originalBody, processedSubject, processedBody, previouslyAppliedRuleIds = []) {
+    let subject = String(processedSubject ?? '');
+    let body = String(processedBody ?? '');
+    let subjectRanges = [];
+    let bodyRanges = [];
     let count = 0;
     const errors = [];
     const appliedRuleIds = new Set(previouslyAppliedRuleIds || []);
+
     for (const rule of replacementRules) {
-      if (!rule.always_apply || !['body', 'both'].includes(rule.target) || appliedRuleIds.has(rule.id)) continue;
+      if (!rule.always_apply) continue;
+      const sourceExpected = rule.rule_type === 'source_expected';
+      // 従来型の置換ルールは重複適用防止のため、保存済みIDを尊重します。
+      // 加工前基準ルールは毎回現在の加工結果を検査し、想定と異なれば再修正します。
+      if (!sourceExpected && appliedRuleIds.has(rule.id)) continue;
       try {
-        const result = applyClientRuleWithMarks(text, ranges, rule);
-        text = result.text;
-        ranges = result.ranges;
-        count += result.count;
-        if (result.count > 0) appliedRuleIds.add(rule.id);
+        let ruleCount = 0;
+        if (sourceExpected) {
+          if (['subject', 'both'].includes(rule.target)) {
+            const result = applySourceExpectedRule(originalSubject, subject, rule, subjectRanges);
+            subject = result.text;
+            subjectRanges = result.ranges;
+            ruleCount += result.count;
+          }
+          if (['body', 'both'].includes(rule.target)) {
+            const result = applySourceExpectedRule(originalBody, body, rule, bodyRanges);
+            body = result.text;
+            bodyRanges = result.ranges;
+            ruleCount += result.count;
+          }
+        } else if (['body', 'both'].includes(rule.target)) {
+          const result = applyClientRuleWithMarks(body, bodyRanges, rule);
+          body = result.text;
+          bodyRanges = result.ranges;
+          ruleCount += result.count;
+        }
+        count += ruleCount;
+        if (ruleCount > 0) appliedRuleIds.add(rule.id);
       } catch (error) {
         errors.push(`${rule.name}: ${error.message}`);
       }
     }
-    return { text, ranges, count, errors, appliedRuleIds: Array.from(appliedRuleIds) };
+    return {
+      subject, body, subjectRanges, bodyRanges, count, errors,
+      appliedRuleIds: Array.from(appliedRuleIds),
+    };
   }
 
   function syncBodyHighlightLayout() {
@@ -768,30 +1221,468 @@
     layer.scrollLeft = textarea.scrollLeft;
   }
 
+  // Intl.Segmenterで日本語・英語の単語境界を保って比較します。
+  // 文字単位の比較では、YouTube の末尾の T と DATETIME の T などが誤って一致するためです。
+  let diffWordSegmenter = null;
+  function tokenizeDiffText(text) {
+    const value = String(text ?? '');
+    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+      try {
+        diffWordSegmenter ||= new Intl.Segmenter('ja', { granularity: 'word' });
+        return Array.from(diffWordSegmenter.segment(value), part => ({
+          text: part.segment,
+          start: part.index,
+          end: part.index + part.segment.length,
+          isWordLike: Boolean(part.isWordLike),
+        }));
+      } catch (_) {
+        // Intl.Segmenterが利用できない場合は、下の正規表現方式へフォールバックします。
+      }
+    }
+    const tokens = [];
+    const pattern = /\s+|[\p{L}\p{N}_]+|[^\s]/gu;
+    for (const match of value.matchAll(pattern)) {
+      tokens.push({
+        text: match[0], start: match.index, end: match.index + match[0].length,
+        isWordLike: /^[\p{L}\p{N}_]+$/u.test(match[0]),
+      });
+    }
+    return tokens;
+  }
+
+  function calculateTokenEditOperations(originalTokens, processedTokens, equals, maxEditDistance = 1024) {
+    const n = originalTokens.length;
+    const m = processedTokens.length;
+    if (n === 0) return Array(m).fill('insert');
+    if (m === 0) return Array(n).fill('delete');
+
+    const v = new Map([[1, 0]]);
+    const trace = [];
+    const limit = Math.min(n + m, maxEditDistance);
+    let foundDistance = -1;
+
+    for (let distance = 0; distance <= limit; distance++) {
+      trace.push(new Map(v));
+      for (let diagonal = -distance; diagonal <= distance; diagonal += 2) {
+        let x;
+        if (
+          diagonal === -distance ||
+          (diagonal !== distance &&
+            (v.get(diagonal - 1) ?? Number.NEGATIVE_INFINITY) <
+            (v.get(diagonal + 1) ?? Number.NEGATIVE_INFINITY))
+        ) {
+          x = v.get(diagonal + 1) ?? 0;
+        } else {
+          x = (v.get(diagonal - 1) ?? 0) + 1;
+        }
+        let y = x - diagonal;
+        while (x < n && y < m && y >= 0 && equals(originalTokens[x], processedTokens[y])) {
+          x++;
+          y++;
+        }
+        v.set(diagonal, x);
+        if (x >= n && y >= m) {
+          foundDistance = distance;
+          break;
+        }
+      }
+      if (foundDistance >= 0) break;
+    }
+    if (foundDistance < 0) return null;
+
+    let x = n;
+    let y = m;
+    const operations = [];
+    for (let distance = foundDistance; distance >= 0; distance--) {
+      const previousV = trace[distance];
+      const diagonal = x - y;
+      const previousDiagonal = (
+        diagonal === -distance ||
+        (diagonal !== distance &&
+          (previousV.get(diagonal - 1) ?? Number.NEGATIVE_INFINITY) <
+          (previousV.get(diagonal + 1) ?? Number.NEGATIVE_INFINITY))
+      ) ? diagonal + 1 : diagonal - 1;
+      const previousX = previousV.get(previousDiagonal) ?? 0;
+      const previousY = previousX - previousDiagonal;
+      while (x > previousX && y > previousY) {
+        operations.push('equal');
+        x--;
+        y--;
+      }
+      if (distance > 0) {
+        if (x === previousX) {
+          operations.push('insert');
+          y--;
+        } else {
+          operations.push('delete');
+          x--;
+        }
+      }
+    }
+    if (x !== 0 || y !== 0) return null;
+    operations.reverse();
+    return operations;
+  }
+
+  // 差分を、加工前・加工後それぞれのマーカー範囲と位置合わせ区間に変換します。
+  function calculateDiffModel(originalText, processedText, maxEditDistance = 1024) {
+    const originalValue = String(originalText ?? '');
+    const processedValue = String(processedText ?? '');
+    const originalTokens = tokenizeDiffText(originalValue);
+    const processedTokens = tokenizeDiffText(processedValue);
+    // Intl.Segmenter（またはフォールバック）が単語境界を保持するため、
+    // 単独の英字1文字も、同じトークン同士なら通常どおり一致させます。
+    // YouTube / DATETIME のような単語内部の文字は独立トークンにならないため、
+    // 末尾の T だけが別単語の T と誤一致することもありません。
+    const equals = (a, b) => Boolean(a && b && a.text === b.text);
+
+    const originalRanges = [];
+    const processedRanges = [];
+    const segments = [];
+    const offsetAt = (tokens, index, textLength) => index >= tokens.length ? textLength : tokens[index].start;
+    const addEqual = (oStart, oEnd, pStart, pEnd) => {
+      const originalStart = offsetAt(originalTokens, oStart, originalValue.length);
+      const originalEnd = offsetAt(originalTokens, oEnd, originalValue.length);
+      const processedStart = offsetAt(processedTokens, pStart, processedValue.length);
+      const processedEnd = offsetAt(processedTokens, pEnd, processedValue.length);
+      if (originalEnd > originalStart || processedEnd > processedStart) {
+        segments.push({ originalStart, originalEnd, processedStart, processedEnd, equal: true });
+      }
+    };
+    const addChange = (oStart, oEnd, pStart, pEnd) => {
+      const originalStart = offsetAt(originalTokens, oStart, originalValue.length);
+      const originalEnd = offsetAt(originalTokens, oEnd, originalValue.length);
+      const processedStart = offsetAt(processedTokens, pStart, processedValue.length);
+      const processedEnd = offsetAt(processedTokens, pEnd, processedValue.length);
+      segments.push({ originalStart, originalEnd, processedStart, processedEnd, equal: false });
+      if (originalEnd > originalStart) originalRanges.push({ start: originalStart, end: originalEnd });
+      if (processedEnd > processedStart) processedRanges.push({ start: processedStart, end: processedEnd });
+    };
+
+    let prefix = 0;
+    while (prefix < originalTokens.length && prefix < processedTokens.length &&
+      equals(originalTokens[prefix], processedTokens[prefix])) prefix++;
+    let suffix = 0;
+    while (
+      suffix < originalTokens.length - prefix && suffix < processedTokens.length - prefix &&
+      equals(originalTokens[originalTokens.length - 1 - suffix], processedTokens[processedTokens.length - 1 - suffix])
+    ) suffix++;
+
+    addEqual(0, prefix, 0, prefix);
+    const originalMiddleEnd = originalTokens.length - suffix;
+    const processedMiddleEnd = processedTokens.length - suffix;
+    const middleOriginal = originalTokens.slice(prefix, originalMiddleEnd);
+    const middleProcessed = processedTokens.slice(prefix, processedMiddleEnd);
+
+    if (middleOriginal.length || middleProcessed.length) {
+      const operations = calculateTokenEditOperations(middleOriginal, middleProcessed, equals, maxEditDistance);
+      if (!operations) {
+        // 編集距離が非常に大きい場合でも、共通の末尾・先頭は保持し、中央だけを変更として扱います。
+        addChange(prefix, originalMiddleEnd, prefix, processedMiddleEnd);
+      } else {
+        let originalIndex = prefix;
+        let processedIndex = prefix;
+        let opIndex = 0;
+        while (opIndex < operations.length) {
+          if (operations[opIndex] === 'equal') {
+            const oStart = originalIndex;
+            const pStart = processedIndex;
+            while (opIndex < operations.length && operations[opIndex] === 'equal') {
+              originalIndex++;
+              processedIndex++;
+              opIndex++;
+            }
+            addEqual(oStart, originalIndex, pStart, processedIndex);
+          } else {
+            const oStart = originalIndex;
+            const pStart = processedIndex;
+            while (opIndex < operations.length && operations[opIndex] !== 'equal') {
+              if (operations[opIndex] === 'delete') originalIndex++;
+              else processedIndex++;
+              opIndex++;
+            }
+            addChange(oStart, originalIndex, pStart, processedIndex);
+          }
+        }
+      }
+    }
+    addEqual(originalMiddleEnd, originalTokens.length, processedMiddleEnd, processedTokens.length);
+
+    return {
+      originalRanges: mergeRanges(originalRanges, originalValue.length),
+      processedRanges: mergeRanges(processedRanges, processedValue.length),
+      segments,
+      originalLength: originalValue.length,
+      processedLength: processedValue.length,
+    };
+  }
+
+  function calculateDiffRanges(originalText, processedText) {
+    return calculateDiffModel(originalText, processedText).processedRanges;
+  }
+
+
+  function appendInlineHighlights(layer, text, diffRanges, autoRanges, diffClass = 'diff-changed-marker') {
+    layer.replaceChildren();
+    const boundaries = new Set([0, text.length]);
+    for (const range of [...diffRanges, ...autoRanges]) {
+      boundaries.add(Math.max(0, Math.min(text.length, range.start)));
+      boundaries.add(Math.max(0, Math.min(text.length, range.end)));
+    }
+    const points = Array.from(boundaries).sort((a, b) => a - b);
+    let diffIndex = 0;
+    let autoIndex = 0;
+    for (let i = 0; i < points.length - 1; i++) {
+      const start = points[i];
+      const end = points[i + 1];
+      if (end <= start) continue;
+      while (diffIndex < diffRanges.length && diffRanges[diffIndex].end <= start) diffIndex++;
+      while (autoIndex < autoRanges.length && autoRanges[autoIndex].end <= start) autoIndex++;
+      const isDiff = diffIndex < diffRanges.length && diffRanges[diffIndex].start <= start && diffRanges[diffIndex].end >= end;
+      const isAuto = autoIndex < autoRanges.length && autoRanges[autoIndex].start <= start && autoRanges[autoIndex].end >= end;
+      const segment = text.slice(start, end);
+      if (isAuto) {
+        const marker = document.createElement('mark');
+        marker.className = 'auto-replaced-marker';
+        marker.textContent = segment;
+        layer.appendChild(marker);
+      } else if (isDiff) {
+        const marker = document.createElement('span');
+        marker.className = diffClass;
+        marker.textContent = segment;
+        layer.appendChild(marker);
+      } else {
+        layer.appendChild(document.createTextNode(segment));
+      }
+    }
+    if (text.endsWith('\n')) layer.appendChild(document.createTextNode('\n'));
+  }
+
+  let bodyDiffModelCache = null;
+  function getBodyDiffModel() {
+    const originalText = $('originalBody').value;
+    const processedText = $('processedBody').value;
+    if (!bodyDiffModelCache || bodyDiffModelCache.originalText !== originalText || bodyDiffModelCache.processedText !== processedText) {
+      bodyDiffModelCache = {
+        originalText,
+        processedText,
+        model: calculateDiffModel(originalText, processedText),
+      };
+    }
+    return bodyDiffModelCache.model;
+  }
+
+  function updateDiffControlAvailability() {
+    const enabled = $('showInlineDiff').checked;
+    $('showOriginalDiff').disabled = !enabled;
+    const originalMarkersVisible = enabled && $('showOriginalDiff').checked;
+    $('restoreOriginalOnClick').disabled = !originalMarkersVisible;
+    if (!originalMarkersVisible) $('restoreOriginalOnClick').checked = false;
+    $('originalSubject').closest('.original-subject-highlight-wrap')
+      ?.classList.toggle('restore-click-active', originalMarkersVisible && $('restoreOriginalOnClick').checked);
+    $('originalBody').closest('.original-textarea-highlight-wrap')
+      ?.classList.toggle('restore-click-active', originalMarkersVisible && $('restoreOriginalOnClick').checked);
+  }
+
+  function findChangedSegmentAtOffset(model, offset, selectionEnd = offset) {
+    const selectionStart = Math.max(0, Math.min(model.originalLength, Number(offset) || 0));
+    const selectedEnd = Math.max(selectionStart, Math.min(model.originalLength, Number(selectionEnd) || selectionStart));
+    const changed = (model.segments || []).filter(segment =>
+      !segment.equal && segment.originalEnd > segment.originalStart
+    );
+    // ダブルクリック等で範囲選択された場合は、選択範囲と重なる変更区間を優先します。
+    if (selectedEnd > selectionStart) {
+      const overlapped = changed.find(segment =>
+        segment.originalStart < selectedEnd && segment.originalEnd > selectionStart
+      );
+      if (overlapped) return overlapped;
+    }
+    // 通常のクリックではselectionStartがクリック文字の位置になります。
+    let segment = changed.find(item => selectionStart >= item.originalStart && selectionStart < item.originalEnd);
+    if (segment) return segment;
+    // 文字の右端をクリックした場合、カーソルが区間末尾に置かれることがあるため直前も確認します。
+    if (selectionStart > 0) {
+      segment = changed.find(item => selectionStart - 1 >= item.originalStart && selectionStart - 1 < item.originalEnd);
+    }
+    return segment || null;
+  }
+
+  function restoreProcessedSegmentFromOriginalClick(fieldKind, event) {
+    if (!$('restoreOriginalOnClick').checked || !$('showInlineDiff').checked || !$('showOriginalDiff').checked) return;
+    const originalInput = event.currentTarget;
+    const isSubject = fieldKind === 'subject';
+    const processedInput = $(isSubject ? 'processedSubject' : 'processedBody');
+    const originalText = originalInput.value;
+    const processedText = processedInput.value;
+    const model = isSubject ? calculateDiffModel(originalText, processedText) : getBodyDiffModel();
+    const segment = findChangedSegmentAtOffset(model, originalInput.selectionStart, originalInput.selectionEnd);
+    if (!segment) return;
+
+    const replacement = originalText.slice(segment.originalStart, segment.originalEnd);
+    const nextText = processedText.slice(0, segment.processedStart) + replacement + processedText.slice(segment.processedEnd);
+    if (nextText === processedText) return;
+
+    const caret = segment.processedStart + replacement.length;
+    commitProgrammaticEditorChange(
+      { [isSubject ? 'processedSubject' : 'processedBody']: nextText },
+      { fieldId: processedInput.id, start: caret, end: caret },
+    );
+  }
+
+  function renderOriginalSubjectHighlight() {
+    const input = $('originalSubject');
+    const layer = $('originalSubjectHighlight');
+    const wrapper = input?.closest('.original-subject-highlight-wrap');
+    if (!input || !layer || !wrapper) return;
+    const enabled = $('showInlineDiff').checked && $('showOriginalDiff').checked;
+    wrapper.classList.toggle('diff-active', enabled);
+    if (!enabled) { layer.replaceChildren(); return; }
+    const model = calculateDiffModel(input.value, $('processedSubject').value);
+    appendInlineHighlights(layer, input.value, model.originalRanges, [], 'diff-original-marker');
+    layer.scrollLeft = input.scrollLeft;
+  }
+
+  function renderSubjectHighlight() {
+    const input = $('processedSubject');
+    const layer = $('processedSubjectHighlight');
+    const wrapper = input?.closest('.subject-highlight-wrap');
+    if (!input || !layer || !wrapper) return;
+    const enabled = $('showInlineDiff').checked;
+    wrapper.classList.toggle('diff-active', enabled);
+    if (!enabled) layer.replaceChildren();
+    else {
+      const text = input.value;
+      const ranges = calculateDiffModel($('originalSubject').value, text).processedRanges;
+      const ruleRanges = mergeRanges(autoAppliedSubjectRanges, text.length);
+      appendInlineHighlights(layer, text, ranges, ruleRanges);
+      layer.scrollLeft = input.scrollLeft;
+    }
+    renderOriginalSubjectHighlight();
+  }
+
+  function syncSubjectHighlightLayout() {
+    const input = $('processedSubject');
+    const layer = $('processedSubjectHighlight');
+    const originalInput = $('originalSubject');
+    const originalLayer = $('originalSubjectHighlight');
+    if (input && layer) layer.scrollLeft = input.scrollLeft;
+    if (originalInput && originalLayer) originalLayer.scrollLeft = originalInput.scrollLeft;
+  }
+
+  function syncBodyHighlightLayout() {
+    const textarea = $('processedBody');
+    const layer = $('processedBodyHighlight');
+    if (textarea && layer) {
+      layer.style.width = `${textarea.clientWidth}px`;
+      layer.style.height = `${textarea.clientHeight}px`;
+      layer.scrollTop = textarea.scrollTop;
+      layer.scrollLeft = textarea.scrollLeft;
+    }
+    syncOriginalBodyHighlightLayout();
+  }
+
+  function syncOriginalBodyHighlightLayout() {
+    const textarea = $('originalBody');
+    const layer = $('originalBodyHighlight');
+    if (!textarea || !layer) return;
+    layer.style.width = `${textarea.clientWidth}px`;
+    layer.style.height = `${textarea.clientHeight}px`;
+    layer.scrollTop = textarea.scrollTop;
+    layer.scrollLeft = textarea.scrollLeft;
+  }
+
+  function renderOriginalBodyHighlight(model = null) {
+    const textarea = $('originalBody');
+    const layer = $('originalBodyHighlight');
+    const wrapper = textarea?.closest('.original-textarea-highlight-wrap');
+    if (!textarea || !layer || !wrapper) return;
+    const enabled = $('showInlineDiff').checked && $('showOriginalDiff').checked;
+    wrapper.classList.toggle('diff-active', enabled);
+    if (!enabled) layer.replaceChildren();
+    else {
+      const diffModel = model || getBodyDiffModel();
+      appendInlineHighlights(layer, textarea.value, diffModel.originalRanges, [], 'diff-original-marker');
+    }
+    syncOriginalBodyHighlightLayout();
+  }
+
   function renderBodyHighlight() {
     const textarea = $('processedBody');
     const layer = $('processedBodyHighlight');
     if (!textarea || !layer) return;
     const text = textarea.value;
-    const ranges = mergeRanges(autoAppliedBodyRanges, text.length);
-    layer.replaceChildren();
-    let cursor = 0;
-    for (const range of ranges) {
-      if (range.start > cursor) layer.appendChild(document.createTextNode(text.slice(cursor, range.start)));
-      const marker = document.createElement('mark');
-      marker.className = 'auto-replaced-marker';
-      marker.textContent = text.slice(range.start, range.end);
-      layer.appendChild(marker);
-      cursor = range.end;
+    const diffEnabled = $('showInlineDiff').checked;
+    const autoRanges = diffEnabled ? mergeRanges(autoAppliedBodyRanges, text.length) : [];
+    const diffModel = diffEnabled ? getBodyDiffModel() : null;
+    appendInlineHighlights(layer, text, diffModel?.processedRanges || [], autoRanges);
+    renderOriginalBodyHighlight(diffModel);
+    const originalEnabled = diffEnabled && $('showOriginalDiff').checked;
+    const legend = $('bodyHighlightLegend');
+    if (legend) {
+      legend.hidden = !diffEnabled;
+      const items = [];
+      if (diffEnabled) items.push('<span class="auto-marker-swatch" style="background:#d5f5df;border-color:#62b77d;"></span>緑：加工後で追加・置換');
+      if (originalEnabled) items.push('<span class="auto-marker-swatch" style="background:#ffe0e0;border-color:#d46b6b;"></span>赤：加工前で削除・置換');
+      if (autoRanges.length) items.push('<span class="auto-marker-swatch"></span>黄：置換ルールを適用した箇所');
+      if (!items.length) items.push('<span class="auto-marker-swatch"></span>黄色：置換ルール適用箇所');
+      legend.innerHTML = items.join('<span style="display:inline-block;width:10px;"></span>');
     }
-    if (cursor < text.length) layer.appendChild(document.createTextNode(text.slice(cursor)));
-    // textareaと同じ改行末尾を確保し、最後の行の高さを揃える。
-    if (text.endsWith('\n')) layer.appendChild(document.createTextNode('\n'));
     syncBodyHighlightLayout();
   }
 
-  function adjustMarkersAfterManualEdit(previousText, nextText) {
-    if (previousText === nextText) return;
+  // 本文2欄のスクロール進行率を同期します。
+  // 文字位置を毎回DOM Rangeで測る方式は入力・折り返しの変化で揺れやすいため、
+  // 各欄の「スクロール可能な全距離」に対する進行率を対応させます。
+  // これにより文章量が異なっても、先頭・末尾を必ず両方揃えられます。
+  let scrollSyncFrame = 0;
+  let pendingScrollSourceId = null;
+  let lastProgrammaticScroll = null;
+
+  function syncPairedBodyScroll(sourceId) {
+    if (!$('syncBodyScroll').checked) return;
+    pendingScrollSourceId = sourceId;
+    if (scrollSyncFrame) return;
+    scrollSyncFrame = requestAnimationFrame(() => {
+      scrollSyncFrame = 0;
+      const activeSourceId = pendingScrollSourceId;
+      pendingScrollSourceId = null;
+      const source = $(activeSourceId);
+      const target = $(activeSourceId === 'originalBody' ? 'processedBody' : 'originalBody');
+      if (!source || !target || !$('syncBodyScroll').checked) return;
+
+      const sourceMax = Math.max(0, source.scrollHeight - source.clientHeight);
+      const targetMax = Math.max(0, target.scrollHeight - target.clientHeight);
+      const sourceTop = Math.max(0, Math.min(sourceMax, source.scrollTop));
+      let progress = sourceMax > 0 ? sourceTop / sourceMax : 0;
+      if (sourceTop <= 1) progress = 0;
+      else if (sourceMax - sourceTop <= 1) progress = 1;
+      const targetTop = Math.max(0, Math.min(targetMax, progress * targetMax));
+
+      if (Math.abs(target.scrollTop - targetTop) > 0.5) {
+        target.scrollTop = targetTop;
+        lastProgrammaticScroll = { element: target, top: target.scrollTop, expiresAt: performance.now() + 120 };
+      }
+      syncBodyHighlightLayout();
+    });
+  }
+
+  function handleBodyScroll(event) {
+    const textarea = event.currentTarget;
+    if (textarea.id === 'processedBody') syncBodyHighlightLayout();
+    else syncOriginalBodyHighlightLayout();
+
+    // 同期処理で動かした相手側のscrollイベントは逆方向への再同期に使いません。
+    if (lastProgrammaticScroll?.element === textarea) {
+      const isExpected = Math.abs(lastProgrammaticScroll.top - textarea.scrollTop) < 1;
+      const isRecent = performance.now() <= lastProgrammaticScroll.expiresAt;
+      lastProgrammaticScroll = null;
+      if (isExpected && isRecent) return;
+    }
+    syncPairedBodyScroll(textarea.id);
+  }
+
+  function adjustRangeMarkersAfterManualEdit(ranges, previousText, nextText) {
+    if (previousText === nextText) return mergeRanges(ranges || [], nextText.length);
     let prefix = 0;
     while (prefix < previousText.length && prefix < nextText.length && previousText[prefix] === nextText[prefix]) prefix++;
     let suffix = 0;
@@ -803,7 +1694,7 @@
     const newChangedEnd = nextText.length - suffix;
     const delta = newChangedEnd - oldChangedEnd;
     const adjusted = [];
-    for (const range of autoAppliedBodyRanges) {
+    for (const range of ranges || []) {
       if (range.end <= prefix) {
         adjusted.push({ ...range });
       } else if (range.start >= oldChangedEnd) {
@@ -815,9 +1706,20 @@
         }
       }
     }
-    autoAppliedBodyRanges = mergeRanges(adjusted, nextText.length);
-    lastProcessedBodyValue = nextText;
-    renderBodyHighlight();
+    return mergeRanges(adjusted, nextText.length);
+  }
+
+  function adjustMarkersAfterManualEdit(previousText, nextText, fieldKind = 'body') {
+    if (previousText === nextText) return;
+    if (fieldKind === 'subject') {
+      autoAppliedSubjectRanges = adjustRangeMarkersAfterManualEdit(autoAppliedSubjectRanges, previousText, nextText);
+      lastProcessedSubjectValue = nextText;
+      renderSubjectHighlight();
+    } else {
+      autoAppliedBodyRanges = adjustRangeMarkersAfterManualEdit(autoAppliedBodyRanges, previousText, nextText);
+      lastProcessedBodyValue = nextText;
+      renderBodyHighlight();
+    }
   }
 
   async function api(url, options = {}) {
@@ -911,6 +1813,25 @@
     renderCompleted(completedRecords);
   }
 
+  function syncCompletedSelection() {
+    const selectedId = currentRecord ? String(currentRecord.processed_id) : '';
+    const items = Array.from($('recordList').querySelectorAll('.completed-item'));
+    for (const item of items) {
+      const active = Boolean(selectedId) && item.dataset.processedId === selectedId;
+      item.classList.toggle('active', active);
+      item.setAttribute('aria-current', active ? 'true' : 'false');
+      if (active) {
+        requestAnimationFrame(() => {
+          const list = $('recordList');
+          const left = item.offsetLeft - list.offsetLeft;
+          const right = left + item.offsetWidth;
+          if (left < list.scrollLeft) list.scrollLeft = left;
+          else if (right > list.scrollLeft + list.clientWidth) list.scrollLeft = right - list.clientWidth;
+        });
+      }
+    }
+  }
+
   function renderCompleted(records) {
     const list = $('recordList');
     list.replaceChildren();
@@ -954,7 +1875,7 @@
       item.append(top, subject, genre);
       list.appendChild(item);
     }
-    requestAnimationFrame(() => { list.scrollLeft = list.scrollWidth; });
+    syncCompletedSelection();
   }
 
   async function loadNext() {
@@ -994,9 +1915,12 @@
     $('startScreen').hidden = false;
     $('startMessage').textContent = message;
     currentRecord = null;
+    autoAppliedSubjectRanges = [];
     autoAppliedBodyRanges = [];
     currentAutoAppliedRuleIds = [];
+    lastProcessedSubjectValue = '';
     lastProcessedBodyValue = '';
+    renderSubjectHighlight();
     renderBodyHighlight();
     renderRules();
   }
@@ -1007,9 +1931,12 @@
     $('emptyState').hidden = false;
     $('emptyState').textContent = message;
     currentRecord = null;
+    autoAppliedSubjectRanges = [];
     autoAppliedBodyRanges = [];
     currentAutoAppliedRuleIds = [];
+    lastProcessedSubjectValue = '';
     lastProcessedBodyValue = '';
+    renderSubjectHighlight();
     renderBodyHighlight();
     renderRules();
   }
@@ -1026,6 +1953,7 @@
       processedBodyScrollLeft: $('processedBody').scrollLeft,
     } : null;
     currentRecord = record;
+    syncCompletedSelection();
     $('startScreen').hidden = true;
     $('emptyState').hidden = true;
     $('editor').hidden = false;
@@ -1049,19 +1977,27 @@
     $('genreChangeHint').hidden = true;
 
     $('originalSubject').value = asText(record.subject);
-    $('processedSubject').value = record.processed_subject === null || record.processed_subject === undefined
-      ? asText(record.subject) : asText(record.processed_subject);
     $('originalBody').value = asText(record.body);
+    const storedProcessedSubject = record.processed_subject === null || record.processed_subject === undefined
+      ? asText(record.subject) : asText(record.processed_subject);
     const storedProcessedBody = record.processed_body === null || record.processed_body === undefined
       ? asText(record.body) : asText(record.processed_body);
-    const autoResult = applyAlwaysRulesToBody(storedProcessedBody, record.auto_applied_rule_ids || []);
-    $('processedBody').value = autoResult.text;
-    autoAppliedBodyRanges = autoResult.ranges;
+    const autoResult = applyAlwaysRulesToRecord(
+      $('originalSubject').value, $('originalBody').value,
+      storedProcessedSubject, storedProcessedBody,
+      record.auto_applied_rule_ids || [],
+    );
+    $('processedSubject').value = autoResult.subject;
+    $('processedBody').value = autoResult.body;
+    autoAppliedSubjectRanges = autoResult.subjectRanges;
+    autoAppliedBodyRanges = autoResult.bodyRanges;
     currentAutoAppliedRuleIds = autoResult.appliedRuleIds;
-    lastProcessedBodyValue = autoResult.text;
+    lastProcessedSubjectValue = autoResult.subject;
+    lastProcessedBodyValue = autoResult.body;
+    renderSubjectHighlight();
     renderBodyHighlight();
     if (autoResult.count) {
-      setRuleMessage(`常時適用ルールにより、本文を ${autoResult.count} 箇所自動置換しました。黄色のマーカーが置換箇所です。保存時にDBへ反映されます。`);
+      setRuleMessage(`常時適用ルールにより、件名・本文を合計 ${autoResult.count} 箇所自動置換しました。黄色のマーカーが置換箇所です。保存時にDBへ反映されます。`);
     } else if (autoResult.errors.length) {
       setRuleMessage(`常時適用ルールを一部適用できませんでした: ${autoResult.errors.join(' / ')}`, true);
     } else {
@@ -1069,6 +2005,7 @@
     }
     $('reviewStatus').value = asText(record.review_status) || 'ok';
     $('comment').value = asText(record.comment);
+    resetEditorHistory();
     if (preservedScroll) {
       // textareaのvalue更新で先頭へ戻るブラウザがあるため、描画前に同期的に復元する。
       $('recordList').scrollLeft = preservedScroll.listScrollLeft;
@@ -1093,6 +2030,7 @@
       requirement_genre_id: $('requirementGenreSelect').value,
       processed_subject: $('processedSubject').value,
       processed_body: $('processedBody').value,
+      auto_applied_subject_ranges: autoAppliedSubjectRanges.map(range => ({ ...range })),
       auto_applied_body_ranges: autoAppliedBodyRanges.map(range => ({ ...range })),
       auto_applied_rule_ids: currentAutoAppliedRuleIds.slice(),
       review_status: $('reviewStatus').value,
@@ -1106,12 +2044,16 @@
     setGenreSelectValue('requirementGenreSelect', draft.requirement_genre_id);
     $('processedSubject').value = draft.processed_subject;
     $('processedBody').value = draft.processed_body;
+    autoAppliedSubjectRanges = mergeRanges(draft.auto_applied_subject_ranges || [], $('processedSubject').value.length);
     autoAppliedBodyRanges = mergeRanges(draft.auto_applied_body_ranges || [], $('processedBody').value.length);
     currentAutoAppliedRuleIds = (draft.auto_applied_rule_ids || []).slice();
+    lastProcessedSubjectValue = $('processedSubject').value;
     lastProcessedBodyValue = $('processedBody').value;
+    renderSubjectHighlight();
     renderBodyHighlight();
     $('reviewStatus').value = draft.review_status;
     $('comment').value = draft.comment;
+    resetEditorHistory();
     updateGenreCodes();
   }
 
@@ -1146,12 +2088,30 @@
 
   async function saveCurrent() {
     if (!currentRecord || saving) return;
+    if ($('checkTagSyntaxOnSave').checked) {
+      const syntaxIssues = findPlaceholderSyntaxIssues();
+      if (syntaxIssues.length) {
+        const visibleIssues = syntaxIssues.slice(0, 10)
+          .map(issue => `${issue.field}: ${issue.found} → ${issue.expected}`);
+        const remaining = syntaxIssues.length > visibleIssues.length
+          ? `\nほか ${syntaxIssues.length - visibleIssues.length} 件` : '';
+        setMessage(
+          `匿名化タグの表記ゆれを検出したため保存を中止しました。修正してから再度OKを押してください。\n${visibleIssues.join('\n')}${remaining}`,
+          true,
+        );
+        const firstIssueField = syntaxIssues[0].field === '加工後件名' ? 'processedSubject' : 'processedBody';
+        $(firstIssueField).focus();
+        return;
+      }
+    }
     saving = true;
     $('saveButton').disabled = true;
     setMessage('保存中...');
 
     const currentId = String(currentRecord.processed_id);
+    const savedSubjectForDisplay = $('processedSubject').value;
     const savedBodyForDisplay = $('processedBody').value;
+    const savedAutoSubjectRangesForDisplay = autoAppliedSubjectRanges.map(range => ({ ...range }));
     const savedAutoRangesForDisplay = autoAppliedBodyRanges.map(range => ({ ...range }));
     const payload = {
       source_genre_id: $('sourceGenreSelect').value,
@@ -1173,6 +2133,11 @@
       await loadCompleted();
       if (wasCompleted) {
         await loadPastRecord(currentId);
+        if ($('processedSubject').value === savedSubjectForDisplay) {
+          autoAppliedSubjectRanges = mergeRanges(savedAutoSubjectRangesForDisplay, savedSubjectForDisplay.length);
+          lastProcessedSubjectValue = savedSubjectForDisplay;
+          renderSubjectHighlight();
+        }
         if ($('processedBody').value === savedBodyForDisplay) {
           autoAppliedBodyRanges = mergeRanges(savedAutoRangesForDisplay, savedBodyForDisplay.length);
           lastProcessedBodyValue = savedBodyForDisplay;
@@ -1202,6 +2167,71 @@
     '<__PERSON__>', '<__COMPANY_WITH_AVOIDANCE__>',
     '<__PRODUCT_WITH_AVOIDANCE__>', '<__LOCATION__>',
   ];
+
+  function normalizePlaceholderName(tag) {
+    return String(tag || '').replace(/^</, '').replace(/>$/, '')
+      .replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  }
+
+  function placeholderEditDistance(a, b) {
+    if (a === b) return 0;
+    if (!a.length) return b.length;
+    if (!b.length) return a.length;
+    let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+    for (let i = 1; i <= a.length; i++) {
+      const current = [i];
+      for (let j = 1; j <= b.length; j++) {
+        current[j] = Math.min(
+          current[j - 1] + 1,
+          previous[j] + 1,
+          previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+        );
+      }
+      previous = current;
+    }
+    return previous[b.length];
+  }
+
+  function findPlaceholderSyntaxIssues() {
+    const knownTags = [...PLACEHOLDER_TOKENS];
+    // ユーザーが独自ショートカットとして明示登録したタグは、正規タグ候補として扱います。
+    for (const shortcut of customTokenShortcuts) {
+      const token = String(shortcut.token || '').trim();
+      if (/^<[^<>\r\n]{1,100}>$/.test(token)) knownTags.push(token);
+    }
+    const uniqueKnownTags = [...new Set(knownTags)];
+    const canonical = uniqueKnownTags.map(tag => ({ tag, name: normalizePlaceholderName(tag) }));
+    const issues = [];
+
+    for (const [field, text] of [
+      ['加工後件名', $('processedSubject').value],
+      ['加工後本文', $('processedBody').value],
+    ]) {
+      const tagPattern = /<[^<>\r\n]{1,100}>/g;
+      for (const match of String(text || '').matchAll(tagPattern)) {
+        const found = match[0];
+        if (uniqueKnownTags.includes(found)) continue;
+        const foundName = normalizePlaceholderName(found);
+        if (!foundName || !/[A-Z]/.test(foundName)) continue;
+
+        let best = null;
+        for (const expected of canonical) {
+          const distance = placeholderEditDistance(foundName, expected.name);
+          const allowedDistance = expected.name.length >= 6 ? 2 : 1;
+          if (distance <= allowedDistance && (!best || distance < best.distance)) {
+            best = { ...expected, distance };
+          } else if (distance <= allowedDistance && best && distance === best.distance) {
+            best.ambiguous = true;
+          }
+        }
+        if (best && !best.ambiguous && found !== best.tag) {
+          issues.push({ field, found, expected: best.tag, index: match.index });
+        }
+      }
+    }
+    return issues;
+  }
+
   let lastTokenTarget = $('processedBody');
 
   function insertToken(target, token) {
@@ -1221,14 +2251,86 @@
     $(fieldId).addEventListener('focus', event => { lastTokenTarget = event.currentTarget; });
   }
 
+  for (const fieldId of ['processedSubject', 'processedBody']) {
+    const field = $(fieldId);
+    field.addEventListener('beforeinput', handleEditorBeforeInput);
+    field.addEventListener('input', handleEditorInputHistory);
+    field.addEventListener('compositionstart', () => {
+      editorComposing = true;
+      editorCompositionSnapshot = captureEditorSnapshot();
+    });
+    field.addEventListener('compositionend', () => {
+      editorComposing = false;
+      queueMicrotask(() => {
+        const current = captureEditorSnapshot();
+        if (editorSnapshotsDiffer(editorCompositionSnapshot, current)) {
+          pushEditorHistory(editorUndoStack, editorCompositionSnapshot);
+          editorRedoStack = [];
+        }
+        editorCompositionSnapshot = null;
+        editorHistoryBaseline = current;
+        editorBeforeInputSnapshot = null;
+      });
+    });
+  }
+  resetEditorHistory();
+
+  $('processedSubject').addEventListener('input', event => {
+    adjustMarkersAfterManualEdit(lastProcessedSubjectValue, event.currentTarget.value, 'subject');
+  });
+  $('processedSubject').addEventListener('scroll', syncSubjectHighlightLayout);
+  $('originalSubject').addEventListener('scroll', syncSubjectHighlightLayout);
+  $('showInlineDiff').addEventListener('change', () => {
+    updateDiffControlAvailability();
+    renderSubjectHighlight();
+    renderBodyHighlight();
+  });
+  $('showOriginalDiff').addEventListener('change', () => {
+    updateDiffControlAvailability();
+    renderSubjectHighlight();
+    renderBodyHighlight();
+  });
+  $('restoreOriginalOnClick').addEventListener('change', updateDiffControlAvailability);
+  $('originalSubject').addEventListener('click', event => restoreProcessedSegmentFromOriginalClick('subject', event));
+  $('originalBody').addEventListener('click', event => restoreProcessedSegmentFromOriginalClick('body', event));
+  $('syncBodyScroll').addEventListener('change', () => {
+    if (!$('syncBodyScroll').checked) return;
+    const sourceId = document.activeElement?.id === 'processedBody' ? 'processedBody' : 'originalBody';
+    syncPairedBodyScroll(sourceId);
+  });
+
   $('processedBody').addEventListener('input', event => {
     adjustMarkersAfterManualEdit(lastProcessedBodyValue, event.currentTarget.value);
   });
-  $('processedBody').addEventListener('scroll', syncBodyHighlightLayout);
+  $('processedBody').addEventListener('scroll', handleBodyScroll);
+  $('originalBody').addEventListener('scroll', handleBodyScroll);
   if (typeof ResizeObserver !== 'undefined') {
-    const bodyResizeObserver = new ResizeObserver(syncBodyHighlightLayout);
+    const bodyResizeObserver = new ResizeObserver(() => {
+      syncBodyHighlightLayout();
+      syncOriginalBodyHighlightLayout();
+      if ($('syncBodyScroll').checked) {
+        const sourceId = document.activeElement?.id === 'processedBody' ? 'processedBody' : 'originalBody';
+        syncPairedBodyScroll(sourceId);
+      }
+    });
     bodyResizeObserver.observe($('processedBody'));
+    bodyResizeObserver.observe($('originalBody'));
   }
+  updateDiffControlAvailability();
+
+  document.addEventListener('keydown', event => {
+    if (event.altKey || event.metaKey || !event.ctrlKey) return;
+    const key = event.key.toLowerCase();
+    const active = document.activeElement;
+    const editorTarget = active && ['processedSubject', 'processedBody', 'originalSubject', 'originalBody'].includes(active.id);
+    const ruleActionTarget = active?.matches?.('.rule-apply, .quick-rule-apply');
+    if (!editorTarget && !ruleActionTarget) return;
+    if (key === 'z' && !event.shiftKey) {
+      if (performEditorUndo(false)) event.preventDefault();
+    } else if (key === 'y' || (key === 'z' && event.shiftKey)) {
+      if (performEditorUndo(true)) event.preventDefault();
+    }
+  });
 
   document.addEventListener('keydown', event => {
     if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey) return;
@@ -1240,6 +2342,220 @@
     insertToken(active, PLACEHOLDER_TOKENS[Number(match[1]) - 1]);
   });
 
+  function normalizeCustomShortcut(value) {
+    const parts = String(value || '').split('+').map(part => part.trim()).filter(Boolean);
+    if (parts.length < 2) throw new Error('CtrlとShiftまたはAltを含むキーを指定してください。');
+    const normalizedParts = parts.map(part => part.toLowerCase());
+    const hasCtrl = normalizedParts.some(part => ['ctrl', 'control'].includes(part));
+    const hasShift = normalizedParts.includes('shift');
+    const hasAlt = normalizedParts.includes('alt');
+    const keyParts = parts.filter(part => !['ctrl', 'control', 'shift', 'alt'].includes(part.toLowerCase()));
+    if (!hasCtrl || (!hasShift && !hasAlt) || keyParts.length !== 1) {
+      throw new Error('例のように Ctrl+Shift+9、Ctrl+Alt+G の形式で指定してください。');
+    }
+    const rawKey = keyParts[0].toUpperCase();
+    const validKey = /^[A-Z0-9]$/.test(rawKey) || /^F(?:[1-9]|1[0-2])$/.test(rawKey);
+    if (!validKey) throw new Error('キーは数字・英字・F1〜F12から指定してください。');
+    const modifiers = ['Ctrl'];
+    if (hasShift) modifiers.push('Shift');
+    if (hasAlt) modifiers.push('Alt');
+    const combo = [...modifiers, rawKey].join('+');
+    const builtInCombos = new Set(Array.from({ length: 8 }, (_, index) => `Ctrl+Shift+${index + 1}`));
+    if (builtInCombos.has(combo)) throw new Error('Ctrl+Shift+1〜8は既定タグ用として使用中です。');
+    const reservedCombos = new Set([
+      'Ctrl+Z', 'Ctrl+Y', 'Ctrl+Shift+Z', 'Ctrl+R', 'Ctrl+S', 'Ctrl+P', 'Ctrl+W',
+      'Ctrl+T', 'Ctrl+N', 'Ctrl+L', 'Ctrl+F', 'Ctrl+C', 'Ctrl+V', 'Ctrl+X', 'Ctrl+A',
+      'Ctrl+Shift+T', 'Ctrl+Shift+N', 'Ctrl+Shift+W', 'Ctrl+Shift+I', 'Ctrl+Shift+J',
+      'Ctrl+Shift+C', 'Ctrl+Shift+S', 'Ctrl+Shift+P',
+    ]);
+    if (reservedCombos.has(combo)) {
+      throw new Error('そのキーはブラウザや編集操作と競合する可能性があるため登録できません。');
+    }
+    if (rawKey === 'F12' || /^F(?:[1-6])$/.test(rawKey)) {
+      throw new Error('F1〜F6・F12はブラウザ操作と競合するため登録できません。');
+    }
+    return combo;
+  }
+
+  function shortcutComboFromEvent(event) {
+    if (!event.ctrlKey || event.metaKey || (!event.shiftKey && !event.altKey)) return null;
+    let key = '';
+    if (/^Digit[0-9]$/.test(event.code)) key = event.code.slice(5);
+    else if (/^Key[A-Z]$/.test(event.code)) key = event.code.slice(3);
+    else if (/^F(?:[1-9]|1[0-2])$/.test(event.code)) key = event.code;
+    if (!key) return null;
+    return ['Ctrl', ...(event.shiftKey ? ['Shift'] : []), ...(event.altKey ? ['Alt'] : []), key].join('+');
+  }
+
+  function setCustomShortcutMessage(message, isError = false) {
+    const element = $('customShortcutMessage');
+    element.textContent = message;
+    element.classList.toggle('error', isError);
+  }
+
+  function saveCustomTokenShortcuts() {
+    try {
+      localStorage.setItem(CUSTOM_TOKEN_SHORTCUTS_KEY, JSON.stringify(customTokenShortcuts));
+      return true;
+    } catch (_) {
+      setCustomShortcutMessage('ブラウザの保存領域を利用できないため、設定を保存できませんでした。', true);
+      return false;
+    }
+  }
+
+  function renderCustomTokenShortcuts() {
+    const list = $('customShortcutList');
+    if (!list) return;
+    list.replaceChildren();
+    if (!customTokenShortcuts.length) {
+      const empty = document.createElement('div');
+      empty.className = 'custom-shortcut-empty';
+      empty.textContent = '追加ショートカットはまだありません。';
+      list.appendChild(empty);
+      return;
+    }
+    for (const shortcut of customTokenShortcuts) {
+      const row = document.createElement('div');
+      row.className = 'custom-shortcut-row';
+      const combo = document.createElement('code');
+      combo.textContent = shortcut.combo;
+      const token = document.createElement('span');
+      token.className = 'custom-shortcut-token';
+      token.textContent = shortcut.token;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'custom-shortcut-delete';
+      remove.textContent = '削除';
+      remove.addEventListener('click', () => {
+        customTokenShortcuts = customTokenShortcuts.filter(item => item.combo !== shortcut.combo);
+        saveCustomTokenShortcuts();
+        renderCustomTokenShortcuts();
+        setCustomShortcutMessage(`「${shortcut.combo}」を削除しました。`);
+      });
+      row.append(combo, token, remove);
+      list.appendChild(row);
+    }
+  }
+
+  function loadCustomTokenShortcuts() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(CUSTOM_TOKEN_SHORTCUTS_KEY) || '[]');
+      const seen = new Set();
+      customTokenShortcuts = Array.isArray(saved) ? saved.filter(item => {
+        try {
+          const combo = normalizeCustomShortcut(item.combo);
+          const token = String(item.token || '').trim();
+          if (!token || /[\r\n]/.test(token) || seen.has(combo)) return false;
+          seen.add(combo);
+          return true;
+        } catch (_) { return false; }
+      }).map(item => ({ combo: normalizeCustomShortcut(item.combo), token: String(item.token).trim() })) : [];
+    } catch (_) {
+      customTokenShortcuts = [];
+    }
+    renderCustomTokenShortcuts();
+  }
+
+  function addCustomTokenShortcut() {
+    let combo;
+    try {
+      combo = normalizeCustomShortcut($('customShortcutCombo').value);
+    } catch (error) {
+      setCustomShortcutMessage(error.message, true);
+      return;
+    }
+    const token = $('customShortcutToken').value.trim();
+    if (!token) {
+      setCustomShortcutMessage('挿入するタグを入力してください。', true);
+      $('customShortcutToken').focus();
+      return;
+    }
+    if (/[\r\n]/.test(token)) {
+      setCustomShortcutMessage('タグに改行は使用できません。', true);
+      return;
+    }
+    if (customTokenShortcuts.some(item => item.combo === combo)) {
+      setCustomShortcutMessage('そのショートカットキーはすでに登録されています。', true);
+      return;
+    }
+    customTokenShortcuts.push({ combo, token });
+    if (!saveCustomTokenShortcuts()) {
+      customTokenShortcuts.pop();
+      return;
+    }
+    $('customShortcutCombo').value = '';
+    $('customShortcutToken').value = '';
+    renderCustomTokenShortcuts();
+    setCustomShortcutMessage(`「${combo}」に「${token}」を登録しました。加工後件名・本文にカーソルを置いて使用できます。`);
+  }
+
+  document.addEventListener('keydown', event => {
+    const active = document.activeElement;
+    if (!active || !['processedSubject', 'processedBody'].includes(active.id)) return;
+    const combo = shortcutComboFromEvent(event);
+    if (!combo) return;
+    const shortcut = customTokenShortcuts.find(item => item.combo === combo);
+    if (!shortcut) return;
+    event.preventDefault();
+    event.stopPropagation();
+    insertToken(active, shortcut.token);
+  });
+
+  function stopCustomShortcutCapture(message = '', isError = false) {
+    isCapturingCustomShortcut = false;
+    const button = $('captureCustomShortcutButton');
+    button.textContent = 'キーを記録';
+    button.classList.remove('is-recording');
+    if (message) setCustomShortcutMessage(message, isError);
+  }
+
+  $('captureCustomShortcutButton').addEventListener('click', () => {
+    isCapturingCustomShortcut = true;
+    $('customShortcutCombo').value = '';
+    const button = $('captureCustomShortcutButton');
+    button.textContent = 'キー入力待ち…';
+    button.classList.add('is-recording');
+    setCustomShortcutMessage('登録したいキーの組み合わせを押してください。Escでキャンセルできます。');
+  });
+
+  // captureフェーズで先に取得し、登録対象のキーが入力欄などへ流れないようにします。
+  document.addEventListener('keydown', event => {
+    if (!isCapturingCustomShortcut) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      stopCustomShortcutCapture('ショートカットキーの記録をキャンセルしました。');
+      return;
+    }
+    const combo = shortcutComboFromEvent(event);
+    if (!combo) {
+      if (!['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        setCustomShortcutMessage('Ctrl+ShiftまたはCtrl+Altを含む組み合わせを押してください。', true);
+      }
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    try {
+      const normalized = normalizeCustomShortcut(combo);
+      $('customShortcutCombo').value = normalized;
+      stopCustomShortcutCapture(`「${normalized}」を記録しました。続けて挿入するタグを入力し、「追加」を押してください。`);
+    } catch (error) {
+      setCustomShortcutMessage(error.message, true);
+    }
+  }, true);
+
+  $('addCustomShortcutButton').addEventListener('click', addCustomTokenShortcut);
+  $('customShortcutCombo').addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); addCustomTokenShortcut(); }
+  });
+  $('customShortcutToken').addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); addCustomTokenShortcut(); }
+  });
+  loadCustomTokenShortcuts();
+
   document.querySelectorAll('.token-button').forEach(button => {
     button.addEventListener('click', () => {
       const index = Number(button.dataset.tokenIndex);
@@ -1250,6 +2566,35 @@
   function targetLabel(target) {
     return target === 'subject' ? '加工後件名'
       : target === 'both' ? '加工後件名・本文' : '加工後本文';
+  }
+
+  function isSourceExpectedRule(rule) {
+    return rule?.rule_type === 'source_expected';
+  }
+
+  function updateRuleFormForType() {
+    const sourceExpected = $('ruleType').value === 'source_expected';
+    $('rulePatternLabel').textContent = sourceExpected
+      ? '加工前の検索フレーズ／正規表現'
+      : '加工後の検索フレーズ／正規表現';
+    $('rulePattern').placeholder = sourceExpected
+      ? '加工前メールで探す文字列や正規表現'
+      : '加工後テキスト内で検索する文字列や正規表現';
+    $('ruleReplacementLabel').textContent = sourceExpected
+      ? '加工後の想定テキスト'
+      : '置換後の文字列';
+    $('ruleReplacement').placeholder = sourceExpected
+      ? '加工前で一致した範囲が、加工後ではどうなっているべきか'
+      : '一致部分を何に置き換えるか';
+    $('ruleFormNote').textContent = sourceExpected
+      ? '加工前のフレーズ／正規表現に一致した範囲を、加工後テキストの対応位置で確認します。想定テキストと異なっていれば、その範囲を想定どおりに置き換えます。「適用」はクリック時のみ、「常時適用」はメール表示時にも自動で整えます。'
+      : '加工後テキスト内で一致した部分を置換する従来型ルールです。「適用」で現在のメールに反映します。「常時適用」ではメール表示時に加工後本文へ自動適用します。';
+    $('ruleAlwaysLabel').textContent = sourceExpected
+      ? '常時適用（メール表示時に加工後を想定どおりに調整）'
+      : '常時適用（本文を表示したときに自動置換）';
+    $('ruleAlwaysNote').textContent = sourceExpected
+      ? '加工前の一致箇所に対応する加工後の範囲を確認し、想定テキストと異なる場合だけ修正します。件名・本文・両方を対象にできます。'
+      : '従来型ルールの常時適用は、加工後本文を対象にします。自動適用した結果は保存時にDBへ反映されます。';
   }
 
   async function moveCompletedSelection(direction) {
@@ -1284,6 +2629,41 @@
     renderRules();
   }
 
+  function canEnableAlwaysApply(rule) {
+    // 従来型の加工後置換ルールは本文のみ常時適用できる仕様を維持します。
+    return isSourceExpectedRule(rule) || rule.target !== 'subject';
+  }
+
+  async function setRuleAlwaysApply(rule, enabled, button) {
+    if (Boolean(rule.always_apply) === Boolean(enabled)) return;
+    if (enabled && !canEnableAlwaysApply(rule)) {
+      setRuleMessage('従来型の加工後置換ルールで、加工後件名のみを対象にする場合は常時適用できません。', true);
+      return;
+    }
+    if (button) {
+      button.disabled = true;
+      button.textContent = '更新中...';
+    }
+    try {
+      const response = await api(`/api/rules/${encodeURIComponent(rule.id)}/always`, {
+        method: 'POST',
+        body: JSON.stringify({ always_apply: Boolean(enabled) }),
+      });
+      const updatedRule = response.rule;
+      replacementRules = replacementRules.map(item =>
+        String(item.id) === String(rule.id) ? updatedRule : item
+      );
+      renderRules();
+      setRuleMessage(enabled
+        ? `「${rule.name}」を常時適用ONにしました。次にメールを表示したときから自動適用されます。`
+        : `「${rule.name}」を常時適用OFFにしました。今後の自動適用を停止します。既に加工された文章は元に戻りません。`);
+    } catch (error) {
+      if (button) button.disabled = false;
+      setRuleMessage(`常時適用の設定を変更できませんでした: ${error.message}`, true);
+      renderQuickRules();
+    }
+  }
+
   function renderQuickRules() {
     const list = $('quickRuleList');
     list.replaceChildren();
@@ -1303,10 +2683,10 @@
       name.className = 'quick-rule-name';
       name.textContent = rule.name;
       name.title = rule.name;
-      const meta = document.createElement('span');
-      meta.className = 'quick-rule-meta';
-      meta.textContent = `${rule.mode === 'regex' ? '正規表現' : 'フレーズ'} / ${targetLabel(rule.target)}${rule.always_apply ? ' / 常時適用' : ''}`;
-      info.append(name, meta);
+      info.appendChild(name);
+
+      const actions = document.createElement('div');
+      actions.className = 'quick-rule-actions';
       const apply = document.createElement('button');
       apply.type = 'button';
       apply.className = 'quick-rule-apply';
@@ -1314,7 +2694,9 @@
       apply.disabled = !currentRecord;
       apply.title = currentRecord ? `「${rule.name}」を現在のメールに適用` : '編集対象がありません';
       apply.addEventListener('click', () => applyReplacementRule(rule));
-      item.append(info, apply);
+      actions.appendChild(apply);
+
+      item.append(info, actions);
       list.appendChild(item);
     }
   }
@@ -1337,7 +2719,9 @@
         name.textContent = rule.name;
         const detail = document.createElement('span');
         detail.className = 'rule-detail';
-        detail.textContent = `${rule.mode === 'regex' ? '正規表現' : 'フレーズ'}：${rule.pattern}\n置換後：${rule.replacement}\n適用先：${targetLabel(rule.target)}\n常時適用：${rule.always_apply ? 'あり（本文表示時に自動置換）' : 'なし'}`;
+        detail.textContent = isSourceExpectedRule(rule)
+          ? `加工前一致（${rule.mode === 'regex' ? '正規表現' : 'フレーズ'}）：${rule.pattern}\n加工後の想定：${rule.expected_processed ?? rule.replacement ?? ''}\n適用先：${targetLabel(rule.target)}\n適用方法：${rule.always_apply ? '常時適用' : 'クリック時に適用'}`
+          : `加工後一致（${rule.mode === 'regex' ? '正規表現' : 'フレーズ'}）：${rule.pattern}\n置換後：${rule.replacement}\n適用先：${targetLabel(rule.target)}\n適用方法：${rule.always_apply ? '常時適用' : 'クリック時に適用'}`;
         details.append(name, detail);
         const actions = document.createElement('div');
         actions.className = 'rule-card-actions';
@@ -1352,7 +2736,23 @@
         remove.className = 'rule-delete';
         remove.textContent = '削除';
         remove.addEventListener('click', () => deleteReplacementRule(rule));
-        actions.append(apply, remove);
+
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = `rule-always-toggle ${rule.always_apply ? 'is-on' : 'is-off'}`;
+        toggle.textContent = rule.always_apply ? '常時適用 ON' : '常時適用 OFF';
+        toggle.setAttribute('aria-pressed', String(Boolean(rule.always_apply)));
+        const canEnable = canEnableAlwaysApply(rule);
+        toggle.disabled = !rule.always_apply && !canEnable;
+        toggle.title = !canEnable && !rule.always_apply
+          ? '従来型の加工後置換ルールで件名のみを対象にする場合、常時適用にはできません。'
+          : rule.always_apply
+            ? `「${rule.name}」の常時適用をOFFにする`
+            : `「${rule.name}」の常時適用をONにする（次のメール表示から有効）`;
+        toggle.addEventListener('click', () => setRuleAlwaysApply(rule, !Boolean(rule.always_apply), toggle));
+
+        // 常時適用の切り替えを削除ボタンの隣に配置します。
+        actions.append(apply, remove, toggle);
         card.append(details, actions);
         list.appendChild(card);
       }
@@ -1361,11 +2761,14 @@
   }
 
   async function registerReplacementRule() {
+    const ruleType = $('ruleType').value;
     const payload = {
+      rule_type: ruleType,
       name: $('ruleName').value,
       mode: $('ruleMode').value,
       pattern: $('rulePattern').value,
-      replacement: $('ruleReplacement').value,
+      replacement: ruleType === 'processed_replace' ? $('ruleReplacement').value : '',
+      expected_processed: ruleType === 'source_expected' ? $('ruleReplacement').value : '',
       target: $('ruleTarget').value,
       always_apply: $('ruleAlwaysApply').checked,
     };
@@ -1392,29 +2795,78 @@
       return;
     }
     const buttons = Array.from(document.querySelectorAll('.rule-apply, .quick-rule-apply'));
+    const invokingButton = document.activeElement?.matches?.('.rule-apply, .quick-rule-apply')
+      ? document.activeElement : null;
     buttons.forEach(button => { button.disabled = true; });
     setRuleMessage(`「${rule.name}」を適用中...`);
     try {
-      const result = await api(`/api/rules/${encodeURIComponent(rule.id)}/apply`, {
-        method: 'POST',
-        body: JSON.stringify({
-          processed_subject: $('processedSubject').value,
-          processed_body: $('processedBody').value,
-        }),
-      });
-      $('processedSubject').value = result.processed_subject;
-      $('processedBody').value = result.processed_body;
-      $('processedBody').dispatchEvent(new Event('input', { bubbles: true }));
+      let result;
+      const beforeSubject = $('processedSubject').value;
+      const beforeBody = $('processedBody').value;
+      if (isSourceExpectedRule(rule)) {
+        let nextSubject = beforeSubject;
+        let nextBody = beforeBody;
+        let subjectCount = 0;
+        let bodyCount = 0;
+        let nextSubjectRanges = autoAppliedSubjectRanges;
+        let nextBodyRanges = autoAppliedBodyRanges;
+        if (['subject', 'both'].includes(rule.target)) {
+          const subjectResult = applySourceExpectedRule($('originalSubject').value, nextSubject, rule, nextSubjectRanges);
+          nextSubject = subjectResult.text;
+          nextSubjectRanges = subjectResult.ranges;
+          subjectCount = subjectResult.count;
+        }
+        if (['body', 'both'].includes(rule.target)) {
+          const bodyResult = applySourceExpectedRule($('originalBody').value, nextBody, rule, nextBodyRanges);
+          nextBody = bodyResult.text;
+          nextBodyRanges = bodyResult.ranges;
+          bodyCount = bodyResult.count;
+        }
+        commitProgrammaticEditorChange({ processedSubject: nextSubject, processedBody: nextBody });
+        autoAppliedSubjectRanges = mergeRanges(nextSubjectRanges, nextSubject.length);
+        autoAppliedBodyRanges = mergeRanges(nextBodyRanges, nextBody.length);
+        lastProcessedSubjectValue = nextSubject;
+        lastProcessedBodyValue = nextBody;
+        renderSubjectHighlight();
+        renderBodyHighlight();
+        editorHistoryBaseline = captureEditorSnapshot();
+        result = { subject_count: subjectCount, body_count: bodyCount };
+      } else {
+        const response = await api(`/api/rules/${encodeURIComponent(rule.id)}/apply`, {
+          method: 'POST',
+          body: JSON.stringify({
+            processed_subject: beforeSubject,
+            processed_body: beforeBody,
+          }),
+        });
+        const nextSubject = String(response.processed_subject ?? beforeSubject);
+        const nextBody = String(response.processed_body ?? beforeBody);
+        const nextSubjectRanges = mapRuleMarkersAcrossTextChange(autoAppliedSubjectRanges, beforeSubject, nextSubject);
+        const nextBodyRanges = mapRuleMarkersAcrossTextChange(autoAppliedBodyRanges, beforeBody, nextBody);
+        commitProgrammaticEditorChange({ processedSubject: nextSubject, processedBody: nextBody });
+        autoAppliedSubjectRanges = nextSubjectRanges;
+        autoAppliedBodyRanges = nextBodyRanges;
+        lastProcessedSubjectValue = nextSubject;
+        lastProcessedBodyValue = nextBody;
+        renderSubjectHighlight();
+        renderBodyHighlight();
+        editorHistoryBaseline = captureEditorSnapshot();
+        result = response;
+      }
       const subjectCount = Number(result.subject_count || 0);
       const bodyCount = Number(result.body_count || 0);
       const total = subjectCount + bodyCount;
       setRuleMessage(total
-        ? `「${rule.name}」を適用しました（件名 ${subjectCount} 箇所／本文 ${bodyCount} 箇所）。保存するには「OK（保存して次へ）」を押してください。`
+        ? `「${rule.name}」を適用しました（件名 ${subjectCount} 箇所／本文 ${bodyCount} 箇所）。Ctrl+Zで元に戻せます。保存するには「OK（保存して次へ）」を押してください。`
         : `「${rule.name}」に一致する箇所はありませんでした。`);
     } catch (error) {
       setRuleMessage(`適用できませんでした: ${error.message}`, true);
     } finally {
       buttons.forEach(button => { button.disabled = !currentRecord; });
+      // 適用中にボタンをdisabledにするとフォーカスが外れるブラウザがあるため戻します。
+      if (invokingButton && invokingButton.isConnected && !invokingButton.disabled) {
+        invokingButton.focus({ preventScroll: true });
+      }
     }
   }
 
@@ -1428,6 +2880,9 @@
       setRuleMessage(`削除できませんでした: ${error.message}`, true);
     }
   }
+
+  $('ruleType').addEventListener('change', updateRuleFormForType);
+  updateRuleFormForType();
 
   $('hideQuickRuleDock').addEventListener('click', () => setQuickRuleDockVisible(false));
   $('showQuickRuleDock').addEventListener('click', () => setQuickRuleDockVisible(true));
