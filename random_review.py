@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlparse
 APP_DIR = Path(__file__).resolve().parent
 HTML_PATH = APP_DIR / "templates" / "random.html"
 RULES_PATH = APP_DIR / "replacement_rules.json"
-REVIEWED_BY = 4  # 自分の作業番号を入れる
+REVIEWED_BY =   # 自分の作業番号を入れる
 MAX_REQUEST_BYTES = 20 * 1024 * 1024
 
 RECORDS_SQL = """
@@ -91,12 +91,22 @@ def check_schema(conn: sqlite3.Connection) -> None:
 
 
 def ensure_workflow_schema(conn: sqlite3.Connection) -> None:
-    """編集完了順を永続化する補助テーブルを用意します。"""
+    """編集完了順と常時適用ルールの適用済みIDを管理するテーブルを用意します。"""
     conn.execute(
         """CREATE TABLE IF NOT EXISTS mail_review_order (
             sequence_no INTEGER PRIMARY KEY AUTOINCREMENT,
             processed_id INTEGER NOT NULL UNIQUE,
             completed_at TEXT NOT NULL,
+            FOREIGN KEY (processed_id)
+                REFERENCES processed_mails(processed_id) ON DELETE CASCADE
+        )"""
+    )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS mail_auto_applied_rules (
+            processed_id INTEGER NOT NULL,
+            rule_id TEXT NOT NULL,
+            applied_at TEXT NOT NULL,
+            PRIMARY KEY (processed_id, rule_id),
             FOREIGN KEY (processed_id)
                 REFERENCES processed_mails(processed_id) ON DELETE CASCADE
         )"""
@@ -155,12 +165,13 @@ def save_replacement_rules(rules: list[dict[str, Any]]) -> None:
     temporary.replace(RULES_PATH)
 
 
-def validate_rule(data: dict[str, Any]) -> dict[str, str]:
+def validate_rule(data: dict[str, Any]) -> dict[str, Any]:
     name = data.get("name", "")
     mode = data.get("mode", "phrase")
     pattern = data.get("pattern", "")
     replacement = data.get("replacement", "")
     target = data.get("target", "body")
+    always_apply = data.get("always_apply", False)
 
     if not isinstance(name, str) or not name.strip() or len(name) > 100:
         raise ValueError("ルール名は1〜100文字で入力してください。")
@@ -172,6 +183,10 @@ def validate_rule(data: dict[str, Any]) -> dict[str, str]:
         raise ValueError("置換後の文字列は10000文字以内で入力してください。")
     if target not in {"subject", "body", "both"}:
         raise ValueError("適用先は件名・本文・両方から選択してください。")
+    if not isinstance(always_apply, bool):
+        raise ValueError("常時適用はチェック状態（true/false）で指定してください。")
+    if always_apply and target == "subject":
+        raise ValueError("常時適用は本文を対象とするため、適用先は本文または件名・本文を選択してください。")
 
     if mode == "regex":
         try:
@@ -190,6 +205,7 @@ def validate_rule(data: dict[str, Any]) -> dict[str, str]:
         "pattern": pattern,
         "replacement": replacement,
         "target": target,
+        "always_apply": always_apply,
     }
 
 
@@ -250,7 +266,7 @@ class MailReviewHandler(BaseHTTPRequestHandler):
             self.send_json({"error": "Not found"}, 404)
 
     def handle_get_next(self, params: dict[str, list[str]]) -> None:
-        """指定された悪性ラベルの未完了メールを、要件ジャンルの完了件数を考慮して抽選します。"""
+        """要件ジャンルの完了件数を優先し、送信元ジャンルは緩やかな重み付けで抽選します。"""
         malicious_filter = params.get("malicious_label", ["all"])[-1]
         if malicious_filter not in {"all", "0", "1"}:
             self.send_json({"error": "悪性・良性メールの抽選条件が不正です。"}, 400)
@@ -298,23 +314,74 @@ class MailReviewHandler(BaseHTTPRequestHandler):
                 ]
                 chosen_genre = random.choice(priority_genres)
 
+                # 送信元ジャンルの完了件数を、現在の抽選条件（正常・悪性）全体で集計します。
+                # ただし候補にするのは、今回選んだ要件ジャンル内に未編集メールが残っている送信元だけです。
+                source_rows = conn.execute(
+                    """SELECT
+                           COALESCE(CAST(m.source_genre_id AS TEXT), '__NULL__') AS source_key,
+                           m.source_genre_id AS source_id,
+                           COALESCE(sg.source_genre_name, CASE
+                               WHEN m.source_genre_id IS NULL THEN '未設定'
+                               ELSE 'マスタ未登録'
+                           END) AS source_name,
+                           SUM(CASE WHEN ro.processed_id IS NOT NULL THEN 1 ELSE 0 END) AS completed_count,
+                           SUM(CASE
+                               WHEN ro.processed_id IS NULL
+                                AND COALESCE(CAST(m.requirement_genre_id AS TEXT), '__NULL__') = ?
+                               THEN 1 ELSE 0 END) AS remaining_count
+                       FROM processed_mails AS pm
+                       INNER JOIN mails AS m ON m.mail_id = pm.mail_id
+                       LEFT JOIN mail_review_order AS ro ON ro.processed_id = pm.processed_id
+                       LEFT JOIN source_genres AS sg
+                           ON sg.source_genre_id = m.source_genre_id
+                       WHERE (? = 'all' OR TRIM(CAST(m.malicious_label AS TEXT)) = ?)
+                       GROUP BY source_key, m.source_genre_id, source_name
+                       ORDER BY source_key""",
+                    (chosen_genre["genre_key"], malicious_filter, malicious_filter),
+                ).fetchall()
+
+                available_sources = [
+                    row_to_dict(row) for row in source_rows
+                    if int(row["remaining_count"] or 0) > 0
+                ]
+                if not available_sources:
+                    self.send_json({"error": "選択した要件ジャンルに抽選可能な送信元ジャンルがありません。再読み込みしてください。"}, 500)
+                    return
+
+                # 1 / sqrt(完了件数 + 1) の重みで抽選します。
+                # 件数の少ない送信元が選ばれやすくなりますが、同数に揃える強制力はありません。
+                source_weights = [
+                    1.0 / ((int(source["completed_count"] or 0) + 1) ** 0.5)
+                    for source in available_sources
+                ]
+                chosen_source = random.choices(
+                    available_sources, weights=source_weights, k=1
+                )[0]
+
                 selected = conn.execute(
                     RECORDS_SQL + """ WHERE COALESCE(CAST(m.requirement_genre_id AS TEXT), '__NULL__') = ?
+                       AND COALESCE(CAST(m.source_genre_id AS TEXT), '__NULL__') = ?
                        AND NOT EXISTS (
                            SELECT 1 FROM mail_review_order AS ro
                            WHERE ro.processed_id = pm.processed_id
                        )
                        AND (? = 'all' OR TRIM(CAST(m.malicious_label AS TEXT)) = ?)
                        ORDER BY RANDOM() LIMIT 1""",
-                    (chosen_genre["genre_key"], malicious_filter, malicious_filter),
+                    (chosen_genre["genre_key"], chosen_source["source_key"], malicious_filter, malicious_filter),
                 ).fetchone()
 
                 if selected is None:
                     self.send_json({"error": "抽選対象のメールを取得できませんでした。再読み込みしてください。"}, 500)
                     return
 
+                selected_record = row_to_dict(selected)
+                applied_rule_rows = conn.execute(
+                    "SELECT rule_id FROM mail_auto_applied_rules WHERE processed_id = ? ORDER BY rule_id",
+                    (selected["processed_id"],),
+                ).fetchall()
+                selected_record["auto_applied_rule_ids"] = [row["rule_id"] for row in applied_rule_rows]
                 self.send_json({
-                    "record": row_to_dict(selected),
+                    "record": selected_record,
                     "remaining": remaining_total,
                     "selected_genre": {
                         "id": chosen_genre["genre_id"],
@@ -322,7 +389,14 @@ class MailReviewHandler(BaseHTTPRequestHandler):
                         "completed_count": int(chosen_genre["completed_count"] or 0),
                         "remaining_count": int(chosen_genre["remaining_count"] or 0),
                     },
+                    "selected_source_genre": {
+                        "id": chosen_source["source_id"],
+                        "name": chosen_source["source_name"],
+                        "completed_count": int(chosen_source["completed_count"] or 0),
+                        "remaining_count": int(chosen_source["remaining_count"] or 0),
+                    },
                     "genre_balance": [row_to_dict(row) for row in genre_rows],
+                    "source_genre_balance": [row_to_dict(row) for row in source_rows],
                 })
         except (sqlite3.Error, RuntimeError) as exc:
             self.send_json({"error": str(exc)}, 500)
@@ -348,6 +422,11 @@ class MailReviewHandler(BaseHTTPRequestHandler):
                     (processed_id,),
                 ).fetchone()
                 record["completed_sequence_no"] = completed["sequence_no"] if completed else None
+                applied_rule_rows = conn.execute(
+                    "SELECT rule_id FROM mail_auto_applied_rules WHERE processed_id = ? ORDER BY rule_id",
+                    (processed_id,),
+                ).fetchall()
+                record["auto_applied_rule_ids"] = [row["rule_id"] for row in applied_rule_rows]
             self.send_json({"record": record})
         except (sqlite3.Error, RuntimeError) as exc:
             self.send_json({"error": str(exc)}, 500)
@@ -682,6 +761,14 @@ class MailReviewHandler(BaseHTTPRequestHandler):
         if not isinstance(comment, str):
             self.send_json({"error": "コメントは文字列で指定してください。"}, 400)
             return
+        auto_applied_rule_ids = data.get("auto_applied_rule_ids", [])
+        if (
+            not isinstance(auto_applied_rule_ids, list)
+            or any(not isinstance(rule_id, str) or not re.fullmatch(r"[a-f0-9]{12}", rule_id)
+                   for rule_id in auto_applied_rule_ids)
+        ):
+            self.send_json({"error": "常時適用ルールのID一覧が正しくありません。"}, 400)
+            return
 
         conn: sqlite3.Connection | None = None
         try:
@@ -741,6 +828,13 @@ class MailReviewHandler(BaseHTTPRequestHandler):
             )
 
             now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            for rule_id in set(auto_applied_rule_ids):
+                conn.execute(
+                    """INSERT OR IGNORE INTO mail_auto_applied_rules
+                       (processed_id, rule_id, applied_at) VALUES (?, ?, ?)""",
+                    (processed_id, rule_id, now),
+                )
+
             review_exists = conn.execute(
                 "SELECT 1 FROM reviews WHERE processed_id = ? LIMIT 1", (processed_id,)
             ).fetchone()
